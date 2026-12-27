@@ -255,3 +255,21 @@ def test_full_api_workflow(tmp_path: Path):
         del_resp = client.delete(f"/api/reports/{rep1_id}", headers=auth_headers)
         assert del_resp.status_code == 200
         assert client.get(f"/api/reports/{rep1_id}").status_code == 404
+
+
+def test_github_oauth_requests_no_scope(tmp_path: Path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        openwrt_reference_repo=None,
+        github_client_id="gh-client-123",
+        github_client_secret="gh-secret-456",
+        git_sync_interval_s=0,
+    )
+    app = create_app(settings)
+    with TestClient(app) as client:
+        resp = client.get("/auth/github/login", follow_redirects=False)
+        assert resp.status_code == 302
+        loc = resp.headers["location"]
+        assert loc.startswith("https://github.com/login/oauth/authorize?")
+        assert "scope=" not in loc
+

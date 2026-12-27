@@ -57,7 +57,6 @@ async def github_login(request: Request, settings: Settings = Depends(get_settin
         {
             "client_id": settings.github_client_id,
             "redirect_uri": redirect_uri,
-            "scope": "read:user",
             "state": state,
         }
     )
