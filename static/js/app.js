@@ -3,6 +3,7 @@ import { AuthModal } from "./auth_modal.js";
 import { DetailDrawer } from "./detail_drawer.js";
 import { renderMatrixTable } from "./device_grid.js";
 import { buildMatrixModel } from "./matrix_engine.js";
+import { escHtml } from "./utils.js";
 
 const state = {
   rawMatrix: null,
@@ -42,13 +43,6 @@ const authModal = new AuthModal({
     renderMatrix();
   },
 });
-
-function escHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
 
 function positionTooltip(ev) {
   const pad = 12;

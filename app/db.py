@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -138,6 +139,8 @@ def init_db(db_path: Path) -> None:
     with connect(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
         conn.commit()
+    if db_path.is_file():
+        os.chmod(db_path, 0o600)
 
 
 @contextmanager

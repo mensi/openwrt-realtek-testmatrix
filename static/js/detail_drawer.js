@@ -1,12 +1,5 @@
 import { deleteReport, fetchReportDetail, updateCherryPick } from "./api.js";
-
-function escHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+import { escHtml } from "./utils.js";
 
 export class DetailDrawer {
   constructor({ drawerEl, titleEl, bodyEl, closeBtn, backdropEl, onDataChanged }) {

@@ -5,6 +5,7 @@ async function requestJSON(url, opts = {}) {
     credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
+      "X-Requested-With": "rtm",
       ...(opts.headers || {}),
     },
     ...opts,

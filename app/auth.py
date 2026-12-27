@@ -15,6 +15,8 @@ from app.storage import utc_now_iso
 SESSION_COOKIE = "rtm_session"
 OAUTH_STATE_COOKIE = "rtm_oauth_state"
 SESSION_MAX_AGE_S = 14 * 24 * 3600
+OAUTH_STATE_MAX_AGE_S = 600
+LOCAL_ADMIN_LOGIN = "@local-admin"
 
 
 @dataclass
@@ -31,21 +33,40 @@ def get_settings(request: Request) -> Settings:
     return request.app.state.settings
 
 
-def _serializer(settings: Settings) -> URLSafeTimedSerializer:
+def _session_serializer(settings: Settings) -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(settings.secret_key, salt="rtm-session-v1")
 
 
+def _oauth_state_serializer(settings: Settings) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(settings.secret_key, salt="rtm-oauth-state-v1")
+
+
 def sign_session(settings: Settings, user_id: int) -> str:
-    return _serializer(settings).dumps({"uid": user_id})
+    return _session_serializer(settings).dumps({"uid": user_id})
 
 
 def verify_session(settings: Settings, cookie_val: str) -> int | None:
     try:
-        data = _serializer(settings).loads(cookie_val, max_age=SESSION_MAX_AGE_S)
+        data = _session_serializer(settings).loads(cookie_val, max_age=SESSION_MAX_AGE_S)
         uid = data.get("uid")
         return int(uid) if uid is not None else None
     except (BadSignature, SignatureExpired, ValueError, TypeError):
         return None
+
+
+def sign_oauth_state(settings: Settings, state: str) -> str:
+    return _oauth_state_serializer(settings).dumps({"s": state})
+
+
+def verify_oauth_state(settings: Settings, cookie_val: str, expected_state: str) -> bool:
+    if not cookie_val or not expected_state:
+        return False
+    try:
+        data = _oauth_state_serializer(settings).loads(cookie_val, max_age=OAUTH_STATE_MAX_AGE_S)
+        stored = str(data.get("s", ""))
+        return bool(stored) and secrets.compare_digest(stored, expected_state)
+    except (BadSignature, SignatureExpired, ValueError, TypeError):
+        return False
 
 
 def hash_token(raw_token: str) -> str:
@@ -125,7 +146,21 @@ def require_contributor(user: CurrentUser = Depends(require_user)) -> CurrentUse
     return user
 
 
+def require_session_contributor(user: CurrentUser = Depends(require_contributor)) -> CurrentUser:
+    if user.auth_via != "session":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Interactive session authentication is required for token management",
+        )
+    return user
+
+
 def require_admin(user: CurrentUser = Depends(require_user)) -> CurrentUser:
+    if user.auth_via != "session":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Interactive session authentication is required for admin actions",
+        )
     if not user.is_admin:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin privileges required")
     return user
@@ -133,16 +168,30 @@ def require_admin(user: CurrentUser = Depends(require_user)) -> CurrentUser:
 
 def ensure_local_admin_user(settings: Settings) -> int:
     with get_conn(settings.db_path) as conn:
-        row = conn.execute("SELECT id FROM users WHERE github_login = 'local-admin'").fetchone()
+        # Migrate legacy 'local-admin' (github_id IS NULL) to '@local-admin'
+        legacy = conn.execute(
+            "SELECT id FROM users WHERE github_id IS NULL AND github_login = 'local-admin'"
+        ).fetchone()
+        if legacy:
+            conn.execute(
+                "UPDATE users SET github_login = ?, is_admin = 1, is_approved = 1 WHERE id = ?",
+                (LOCAL_ADMIN_LOGIN, legacy["id"]),
+            )
+            return int(legacy["id"])
+
+        row = conn.execute(
+            "SELECT id FROM users WHERE github_id IS NULL AND github_login = ?",
+            (LOCAL_ADMIN_LOGIN,),
+        ).fetchone()
         if row:
             conn.execute("UPDATE users SET is_admin = 1, is_approved = 1 WHERE id = ?", (row["id"],))
             return int(row["id"])
         cur = conn.execute(
             """
             INSERT INTO users (github_id, github_login, avatar_url, is_admin, is_approved, created_at)
-            VALUES (NULL, 'local-admin', NULL, 1, 1, ?)
+            VALUES (NULL, ?, NULL, 1, 1, ?)
             """,
-            (utc_now_iso(),),
+            (LOCAL_ADMIN_LOGIN, utc_now_iso()),
         )
         return int(cur.lastrowid)
 
@@ -157,24 +206,38 @@ def upsert_github_user(
     now = utc_now_iso()
     login_lower = github_login.lower()
     with get_conn(settings.db_path) as conn:
+        # Never merge by mutable github_login: look up exclusively by immutable github_id
         existing = conn.execute(
-            "SELECT id, is_admin, is_approved FROM users WHERE github_id = ? OR LOWER(github_login) = ?",
-            (github_id, login_lower),
+            "SELECT id, is_admin, is_approved FROM users WHERE github_id = ?",
+            (github_id,),
         ).fetchone()
+
+        # If another row currently holds this login (e.g. a user renamed their GitHub handle),
+        # rename the stale row's handle so UNIQUE(github_login) never collides or merges accounts.
+        conflict = conn.execute(
+            "SELECT id, github_login FROM users WHERE LOWER(github_login) = ? AND (github_id IS NULL OR github_id != ?)",
+            (login_lower, github_id),
+        ).fetchone()
+        if conflict:
+            conn.execute(
+                "UPDATE users SET github_login = ? WHERE id = ?",
+                (f"renamed-{conflict['id']}-{conflict['github_login']}", conflict["id"]),
+            )
+
         if existing:
             is_admin = 1 if (existing["is_admin"] or login_lower in settings.admin_github_users) else 0
             is_approved = 1 if (existing["is_approved"] or is_admin or settings.allow_all_github_users) else 0
             conn.execute(
                 """
-                UPDATE users SET github_id = ?, github_login = ?, avatar_url = ?, is_admin = ?, is_approved = ?
+                UPDATE users SET github_login = ?, avatar_url = ?, is_admin = ?, is_approved = ?
                 WHERE id = ?
                 """,
-                (github_id, github_login, avatar_url, is_admin, is_approved, existing["id"]),
+                (github_login, avatar_url, is_admin, is_approved, existing["id"]),
             )
             return int(existing["id"])
 
-        total_gh = conn.execute("SELECT COUNT(*) AS c FROM users WHERE github_id IS NOT NULL").fetchone()["c"]
-        is_admin = 1 if (login_lower in settings.admin_github_users or (not settings.admin_github_users and total_gh == 0)) else 0
+        # Only grant admin automatically when explicitly listed in ADMIN_GITHUB_USERS
+        is_admin = 1 if (login_lower in settings.admin_github_users) else 0
         is_approved = 1 if (is_admin or settings.allow_all_github_users) else 0
         cur = conn.execute(
             """

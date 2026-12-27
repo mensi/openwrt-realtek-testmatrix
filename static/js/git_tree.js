@@ -1,10 +1,4 @@
-function escHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+import { escHtml } from "./utils.js";
 
 function shortDate(iso) {
   if (!iso) return "";

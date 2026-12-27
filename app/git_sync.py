@@ -11,7 +11,7 @@ from app.config import Settings
 from app.db import get_conn
 
 logger = logging.getLogger(__name__)
-HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}\Z")
 
 
 def compute_patch_id(diff_text: str) -> str:
@@ -21,6 +21,7 @@ def compute_patch_id(diff_text: str) -> str:
         capture_output=True,
         text=True,
         check=True,
+        timeout=15,
     )
     lines = proc.stdout.strip().splitlines()
     if not lines:
@@ -249,6 +250,8 @@ class GitMirror:
         if pathspec:
             log_cmd.extend(["--", pathspec])
 
+        p1: subprocess.Popen[bytes] | None = None
+        p2: subprocess.Popen[str] | None = None
         try:
             p1 = subprocess.Popen(log_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             p2 = subprocess.Popen(
@@ -265,6 +268,14 @@ class GitMirror:
         except Exception as exc:
             logger.warning("detect_merged_cherry_picks failed: %s", exc)
             return 0
+        finally:
+            for proc in (p2, p1):
+                if proc is not None and proc.poll() is None:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
 
         matched: list[tuple[str, str]] = []
         for line in out.splitlines():

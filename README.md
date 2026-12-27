@@ -26,23 +26,26 @@ uv run uvicorn app.main:app --host 0.0.0.0 --port 8080
 | `OPENWRT_GIT_URL` | `https://github.com/openwrt/openwrt.git` | Upstream OpenWrt git mirror URL |
 | `OPENWRT_REFERENCE_REPO` | `/workspace/openwrt` (if present) | Optional local git reference repo for fast initial bare clone |
 | `AGENT_TESTS_JSON` | `/workspace/openwrt-realtek-agent/tests/tests.json` | Test catalog (falls back to bundled `app/default_tests.json`) |
-| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | _(unset)_ | GitHub OAuth App credentials |
+| `PUBLIC_BASE_URL` | _(unset)_ | Canonical external origin (e.g. `https://matrix.example`) for OAuth redirects and CSRF checks |
+| `TRUST_PROXY_HEADERS` | `false` | Set `true` only behind a trusted reverse proxy that overwrites `X-Forwarded-Proto`/`Host` |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | _(unset)_ | GitHub OAuth App credentials (requests no scopes — public username/ID only) |
 | `ADMIN_GITHUB_USERS` | _(unset)_ | Comma-separated GitHub usernames granted admin rights |
 | `ALLOW_ALL_GITHUB_USERS` | `false` | If `false`, new GitHub logins await admin approval before minting tokens |
-| `BOOTSTRAP_ADMIN_TOKEN` | auto-generated in `data/bootstrap_admin_token.txt` | Local admin sign-in token for initial setup or dev without GitHub OAuth |
+| `DISABLE_BOOTSTRAP_AUTH` | `false` | Set `true` in production once GitHub OAuth admins are configured |
+| `BOOTSTRAP_ADMIN_TOKEN` | auto-generated in `data/bootstrap_admin_token.txt` | Local admin sign-in token (min 16 chars if set via env) |
 | `GIT_SYNC_INTERVAL_S` | `300` | Periodic `git fetch` + merged `patch-id` scan interval (`0` disables) |
 
 ## Submitting Test Reports
 
-Using `openwrt-realtek-agent/scripts/collect-report.py`:
+Using `openwrt-realtek-agent/scripts/collect-report.py` (pass token via `TESTMATRIX_TOKEN` env var or `--token-file`):
 
 ```bash
+export TESTMATRIX_TOKEN="rtm_..."
 python3 /workspace/openwrt-realtek-agent/scripts/collect-report.py \
   --ssh root@<switch> \
   --openwrt-dir /workspace/openwrt \
   --pr 27968 \
-  --submit http://127.0.0.1:8080 \
-  --token "$TESTMATRIX_TOKEN"
+  --submit https://matrix.example
 ```
 
 ## Automated Cross-Device Testing Endpoint

@@ -18,11 +18,19 @@ def _env_bool(name: str, default: bool = False) -> bool:
 def _load_or_create_secret(path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_file():
+        os.chmod(path, 0o600)
         return path.read_text(encoding="utf-8").strip()
     val = secrets.token_urlsafe(32)
-    path.write_text(val + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
-    return val
+    try:
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            os.write(fd, (val + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+        return val
+    except FileExistsError:
+        os.chmod(path, 0o600)
+        return path.read_text(encoding="utf-8").strip()
 
 
 @dataclass
@@ -47,6 +55,8 @@ class Settings:
         )
     )
     default_tests_json: Path = field(default_factory=lambda: BASE_DIR / "app" / "default_tests.json")
+    public_base_url: str = field(default_factory=lambda: os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/"))
+    trust_proxy_headers: bool = field(default_factory=lambda: _env_bool("TRUST_PROXY_HEADERS", False))
     github_client_id: str = field(default_factory=lambda: os.environ.get("GITHUB_CLIENT_ID", "").strip())
     github_client_secret: str = field(default_factory=lambda: os.environ.get("GITHUB_CLIENT_SECRET", "").strip())
     github_redirect_uri: str = field(default_factory=lambda: os.environ.get("GITHUB_REDIRECT_URI", "").strip())
@@ -58,18 +68,26 @@ class Settings:
         }
     )
     allow_all_github_users: bool = field(default_factory=lambda: _env_bool("ALLOW_ALL_GITHUB_USERS", False))
+    disable_bootstrap_auth: bool = field(default_factory=lambda: _env_bool("DISABLE_BOOTSTRAP_AUTH", False))
     bootstrap_admin_token: str = field(default_factory=lambda: os.environ.get("BOOTSTRAP_ADMIN_TOKEN", "").strip())
     secret_key: str = field(default_factory=lambda: os.environ.get("SECRET_KEY", "").strip())
     git_sync_interval_s: int = field(default_factory=lambda: int(os.environ.get("GIT_SYNC_INTERVAL_S", "300")))
     max_report_bytes: int = field(default_factory=lambda: int(os.environ.get("MAX_REPORT_BYTES", str(5 * 1024 * 1024))))
+    max_default_body_bytes: int = field(default_factory=lambda: int(os.environ.get("MAX_DEFAULT_BODY_BYTES", "65536")))
 
     def __post_init__(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.data_dir, 0o700)
         (self.data_dir / "reports").mkdir(parents=True, exist_ok=True)
         (self.data_dir / "patches").mkdir(parents=True, exist_ok=True)
         if not self.secret_key:
             self.secret_key = _load_or_create_secret(self.data_dir / "secret_key.txt")
-        if not self.bootstrap_admin_token:
+        if self.disable_bootstrap_auth:
+            self.bootstrap_admin_token = ""
+        elif self.bootstrap_admin_token:
+            if len(self.bootstrap_admin_token) < 16:
+                raise ValueError("BOOTSTRAP_ADMIN_TOKEN must be at least 16 characters")
+        else:
             self.bootstrap_admin_token = _load_or_create_secret(self.data_dir / "bootstrap_admin_token.txt")
 
     @property
@@ -91,3 +109,7 @@ class Settings:
     @property
     def github_oauth_configured(self) -> bool:
         return bool(self.github_client_id and self.github_client_secret)
+
+    @property
+    def bootstrap_enabled(self) -> bool:
+        return bool(not self.disable_bootstrap_auth and self.bootstrap_admin_token)

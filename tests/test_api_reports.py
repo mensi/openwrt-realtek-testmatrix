@@ -107,29 +107,31 @@ def test_full_api_workflow(tmp_path: Path):
     app.state.git_mirror.index_main_commits()
 
     with TestClient(app) as client:
-        # 1. Unauthenticated submission rejected
-        r = client.post("/api/reports", json={})
+        # 1. Unauthenticated submission rejected (with CSRF header)
+        r = client.post("/api/reports", json={}, headers={"X-Requested-With": "rtm"})
         assert r.status_code == 401
 
         # 2. Bootstrap admin login & mint agent token
-        r = client.post("/api/auth/bootstrap", json={"token": "test-bootstrap-secret"})
+        csrf = {"X-Requested-With": "rtm"}
+        r = client.post("/api/auth/bootstrap", json={"token": "test-bootstrap-secret"}, headers=csrf)
         assert r.status_code == 200
-        r = client.post("/api/tokens", json={"name": "agent-1"})
+        r = client.post("/api/tokens", json={"name": "agent-1"}, headers=csrf)
         assert r.status_code == 201
         tok_data = r.json()
         assert tok_data["token"].startswith("rtm_")
         auth_headers = {"Authorization": f"Bearer {tok_data['token']}"}
 
-        # 3. Contributor approval gate: unapproved GitHub user cannot mint tokens
+        # 3. Contributor approval gate: external GitHub users are NOT auto-admin or auto-approved
         uid_bob = upsert_github_user(settings, github_id=2001, github_login="bob", avatar_url=None)
-        # First GH user when admin_github_users is empty becomes admin; create a second unapproved user
         uid_charlie = upsert_github_user(settings, github_id=2002, github_login="charlie", avatar_url=None)
         users_resp = client.get("/api/admin/users").json()["users"]
+        bob_row = next(u for u in users_resp if u["id"] == uid_bob)
         charlie_row = next(u for u in users_resp if u["id"] == uid_charlie)
-        assert charlie_row["is_approved"] is False
+        assert bob_row["is_admin"] is False and bob_row["is_approved"] is False
+        assert charlie_row["is_admin"] is False and charlie_row["is_approved"] is False
 
         # Approve charlie via admin endpoint
-        r = client.patch(f"/api/admin/users/{uid_charlie}", json={"is_approved": True})
+        r = client.patch(f"/api/admin/users/{uid_charlie}", json={"is_approved": True}, headers=csrf)
         assert r.status_code == 200 and r.json()["is_approved"] is True
 
         # 4. Submit plain main baseline on device A (partial -t run 1 + partial -t run 2)

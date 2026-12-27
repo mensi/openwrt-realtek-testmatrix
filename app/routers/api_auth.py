@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import collections
+import re
 import secrets
+import time
 from urllib.parse import urlencode
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
 
 from app.auth import (
+    LOCAL_ADMIN_LOGIN,
     OAUTH_STATE_COOKIE,
+    OAUTH_STATE_MAX_AGE_S,
     SESSION_COOKIE,
     SESSION_MAX_AGE_S,
     CurrentUser,
@@ -17,9 +22,11 @@ from app.auth import (
     get_optional_user,
     get_settings,
     require_admin,
-    require_contributor,
+    require_session_contributor,
+    sign_oauth_state,
     sign_session,
     upsert_github_user,
+    verify_oauth_state,
 )
 from app.config import Settings
 from app.db import get_conn
@@ -28,22 +35,51 @@ from app.storage import utc_now_iso
 
 router = APIRouter()
 
+HOST_HEADER_RE = re.compile(r"^[A-Za-z0-9._-]+(?::\d{1,5})?\Z")
+_BOOTSTRAP_FAILS: dict[str, collections.deque[float]] = {}
+_BOOTSTRAP_MAX_FAILS = 5
+_BOOTSTRAP_WINDOW_S = 60.0
 
-def _external_origin(request: Request) -> str:
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
-    return f"{proto}://{host}"
+
+def _first_header_val(val: str | None) -> str:
+    if not val:
+        return ""
+    return val.split(",", 1)[0].strip()
+
+
+def _is_https_request(request: Request, settings: Settings) -> bool:
+    if settings.public_base_url:
+        return settings.public_base_url.lower().startswith("https://")
+    if settings.trust_proxy_headers:
+        xfp = _first_header_val(request.headers.get("x-forwarded-proto")).lower()
+        if xfp in ("http", "https"):
+            return xfp == "https"
+    return request.url.scheme == "https"
+
+
+def _external_origin(request: Request, settings: Settings) -> str:
+    if settings.public_base_url:
+        return settings.public_base_url
+    scheme = "https" if _is_https_request(request, settings) else "http"
+    host = ""
+    if settings.trust_proxy_headers:
+        cand = _first_header_val(request.headers.get("x-forwarded-host"))
+        if cand and HOST_HEADER_RE.match(cand):
+            host = cand
+    if not host:
+        cand = request.headers.get("host") or request.url.netloc
+        host = cand if HOST_HEADER_RE.match(cand) else request.url.netloc
+    return f"{scheme}://{host}"
 
 
 def _set_session_cookie(response: Response, request: Request, settings: Settings, user_id: int) -> None:
-    is_https = (request.headers.get("x-forwarded-proto") or request.url.scheme) == "https"
     response.set_cookie(
         SESSION_COOKIE,
         sign_session(settings, user_id),
         max_age=SESSION_MAX_AGE_S,
         httponly=True,
         samesite="lax",
-        secure=is_https,
+        secure=_is_https_request(request, settings),
     )
 
 
@@ -52,7 +88,7 @@ async def github_login(request: Request, settings: Settings = Depends(get_settin
     if not settings.github_oauth_configured:
         raise HTTPException(status_code=501, detail="GitHub OAuth is not configured on this server")
     state = secrets.token_urlsafe(24)
-    redirect_uri = settings.github_redirect_uri or f"{_external_origin(request)}/auth/github/callback"
+    redirect_uri = settings.github_redirect_uri or f"{_external_origin(request, settings)}/auth/github/callback"
     params = urlencode(
         {
             "client_id": settings.github_client_id,
@@ -61,7 +97,14 @@ async def github_login(request: Request, settings: Settings = Depends(get_settin
         }
     )
     resp = RedirectResponse(url=f"https://github.com/login/oauth/authorize?{params}", status_code=302)
-    resp.set_cookie(OAUTH_STATE_COOKIE, state, max_age=600, httponly=True, samesite="lax")
+    resp.set_cookie(
+        OAUTH_STATE_COOKIE,
+        sign_oauth_state(settings, state),
+        max_age=OAUTH_STATE_MAX_AGE_S,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request, settings),
+    )
     return resp
 
 
@@ -74,42 +117,50 @@ async def github_callback(
 ):
     if not settings.github_oauth_configured:
         raise HTTPException(status_code=501, detail="GitHub OAuth is not configured on this server")
-    expected_state = request.cookies.get(OAUTH_STATE_COOKIE, "")
-    if not code or not state or not secrets.compare_digest(state, expected_state):
+    cookie_state = request.cookies.get(OAUTH_STATE_COOKIE, "")
+    if not code or not verify_oauth_state(settings, cookie_state, state):
         raise HTTPException(status_code=400, detail="Invalid OAuth state or missing code")
 
-    redirect_uri = settings.github_redirect_uri or f"{_external_origin(request)}/auth/github/callback"
-    async with httpx.AsyncClient(timeout=20.0) as client:
-        tok_resp = await client.post(
-            "https://github.com/login/oauth/access_token",
-            data={
-                "client_id": settings.github_client_id,
-                "client_secret": settings.github_client_secret,
-                "code": code,
-                "redirect_uri": redirect_uri,
-            },
-            headers={"Accept": "application/json"},
-        )
-        tok_resp.raise_for_status()
-        access_token = tok_resp.json().get("access_token")
-        if not access_token:
-            raise HTTPException(status_code=400, detail="GitHub OAuth token exchange failed")
+    redirect_uri = settings.github_redirect_uri or f"{_external_origin(request, settings)}/auth/github/callback"
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            tok_resp = await client.post(
+                "https://github.com/login/oauth/access_token",
+                data={
+                    "client_id": settings.github_client_id,
+                    "client_secret": settings.github_client_secret,
+                    "code": code,
+                    "redirect_uri": redirect_uri,
+                },
+                headers={"Accept": "application/json"},
+            )
+            tok_resp.raise_for_status()
+            access_token = tok_resp.json().get("access_token")
+            if not access_token:
+                raise HTTPException(status_code=400, detail="GitHub OAuth token exchange failed")
 
-        user_resp = await client.get(
-            "https://api.github.com/user",
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Accept": "application/vnd.github+json",
-            },
-        )
-        user_resp.raise_for_status()
-        gh = user_resp.json()
+            user_resp = await client.get(
+                "https://api.github.com/user",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+            user_resp.raise_for_status()
+            gh = user_resp.json()
+            gh_id = int(gh["id"])
+            gh_login = str(gh["login"])
+            gh_avatar = gh.get("avatar_url")
+    except HTTPException:
+        raise
+    except (httpx.HTTPError, ValueError, KeyError):
+        raise HTTPException(status_code=502, detail="GitHub OAuth exchange failed") from None
 
     user_id = upsert_github_user(
         settings,
-        github_id=int(gh["id"]),
-        github_login=str(gh["login"]),
-        avatar_url=gh.get("avatar_url"),
+        github_id=gh_id,
+        github_login=gh_login,
+        avatar_url=gh_avatar,
     )
     resp = RedirectResponse(url="/", status_code=302)
     resp.delete_cookie(OAUTH_STATE_COOKIE)
@@ -124,11 +175,28 @@ def bootstrap_login(
     response: Response,
     settings: Settings = Depends(get_settings),
 ):
+    if not settings.bootstrap_enabled:
+        raise HTTPException(status_code=403, detail="Bootstrap authentication is disabled")
+
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    q = _BOOTSTRAP_FAILS.setdefault(client_ip, collections.deque())
+    while q and now - q[0] > _BOOTSTRAP_WINDOW_S:
+        q.popleft()
+    if len(q) >= _BOOTSTRAP_MAX_FAILS:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed bootstrap login attempts; try again later",
+        )
+
     if not secrets.compare_digest(body.token.strip(), settings.bootstrap_admin_token):
+        q.append(now)
         raise HTTPException(status_code=401, detail="Invalid bootstrap admin token")
+
+    q.clear()
     user_id = ensure_local_admin_user(settings)
     _set_session_cookie(response, request, settings, user_id)
-    return {"ok": True, "github_login": "local-admin", "is_admin": True, "is_approved": True}
+    return {"ok": True, "github_login": LOCAL_ADMIN_LOGIN, "is_admin": True, "is_approved": True}
 
 
 @router.post("/api/auth/logout")
@@ -143,7 +211,7 @@ def get_me(
     settings: Settings = Depends(get_settings),
 ):
     pending_count = 0
-    if user and user.is_admin:
+    if user and user.is_admin and user.auth_via == "session":
         with get_conn(settings.db_path) as conn:
             pending_count = conn.execute(
                 "SELECT COUNT(*) AS c FROM users WHERE is_approved = 0"
@@ -162,14 +230,14 @@ def get_me(
             else None
         ),
         "github_oauth_configured": settings.github_oauth_configured,
-        "bootstrap_enabled": True,
+        "bootstrap_enabled": settings.bootstrap_enabled,
         "pending_approvals": pending_count,
     }
 
 
 @router.get("/api/tokens")
 def list_tokens(
-    user: CurrentUser = Depends(require_contributor),
+    user: CurrentUser = Depends(require_session_contributor),
     settings: Settings = Depends(get_settings),
 ):
     with get_conn(settings.db_path) as conn:
@@ -188,7 +256,7 @@ def list_tokens(
 @router.post("/api/tokens", status_code=201)
 def create_token(
     body: TokenCreateRequest,
-    user: CurrentUser = Depends(require_contributor),
+    user: CurrentUser = Depends(require_session_contributor),
     settings: Settings = Depends(get_settings),
 ):
     raw_token, prefix, tok_hash = generate_api_token()
@@ -214,7 +282,7 @@ def create_token(
 @router.delete("/api/tokens/{token_id}")
 def revoke_token(
     token_id: int,
-    user: CurrentUser = Depends(require_contributor),
+    user: CurrentUser = Depends(require_session_contributor),
     settings: Settings = Depends(get_settings),
 ):
     with get_conn(settings.db_path) as conn:
@@ -256,9 +324,14 @@ def admin_list_users(
 def admin_update_user(
     user_id: int,
     body: UserAdminUpdate,
-    _admin: CurrentUser = Depends(require_admin),
+    admin: CurrentUser = Depends(require_admin),
     settings: Settings = Depends(get_settings),
 ):
+    if user_id == admin.id and (body.is_admin is False or body.is_approved is False):
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot remove your own admin or approval status",
+        )
     with get_conn(settings.db_path) as conn:
         row = conn.execute("SELECT id, is_approved, is_admin FROM users WHERE id = ?", (user_id,)).fetchone()
         if not row:

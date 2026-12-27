@@ -1,12 +1,5 @@
 import { renderGitCell } from "./git_tree.js";
-
-function escHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+import { escHtml } from "./utils.js";
 
 function matchesSearchRow(row, query) {
   if (!query) return true;
@@ -95,7 +88,7 @@ export function renderMatrixTable(container, model, filters, callbacks) {
         continue;
       }
 
-      const cell = row.cells[dev.slug];
+      const cell = Object.hasOwn(row.cells, dev.slug) ? row.cells[dev.slug] : null;
       if (!cell) {
         tr.appendChild(td);
         continue;

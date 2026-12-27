@@ -98,7 +98,7 @@ export function buildMatrixModel(data) {
       (a.finished_at || a.submitted_at || "").localeCompare(b.finished_at || b.submitted_at || "") ||
       (a.submitted_at || "").localeCompare(b.submitted_at || "")
     );
-    const mergedTests = {};
+    const mergedTests = Object.create(null);
     for (const r of reps) {
       for (const [tid, tdata] of Object.entries(r.tests || {})) {
         mergedTests[tid] = {
@@ -173,12 +173,12 @@ export function buildMatrixModel(data) {
       const cps = (st.cherry_pick_ids || [])
         .map((pid) => data.cherry_picks[pid])
         .filter(Boolean);
-      const cells = {};
+      const cells = Object.create(null);
       for (const dev of data.devices || []) {
         const cell = mergedCells.get(`${st.target_key}::${dev.slug}`);
         if (!cell) continue;
-        const deltas = {};
-        const baselines = {};
+        const deltas = Object.create(null);
+        const baselines = Object.create(null);
         let posCount = 0;
         let negCount = 0;
         for (const tid of testIds) {
@@ -213,12 +213,12 @@ export function buildMatrixModel(data) {
     });
 
     if (hasMainReports) {
-      const cells = {};
+      const cells = Object.create(null);
       for (const dev of data.devices || []) {
         const cell = mergedCells.get(`${mainTarget.target_key}::${dev.slug}`);
         if (!cell) continue;
-        const deltas = {};
-        const baselines = {};
+        const deltas = Object.create(null);
+        const baselines = Object.create(null);
         let posCount = 0;
         let negCount = 0;
         for (const tid of testIds) {
@@ -259,7 +259,7 @@ export function buildMatrixModel(data) {
         hasStacksAbove: true,
         hasSpineAbove: mIdx > 0 || stacks.length > 0,
         hasSpineBelow: mIdx < mainCommits.length - 1,
-        cells: {},
+        cells: Object.create(null),
       });
     }
   }

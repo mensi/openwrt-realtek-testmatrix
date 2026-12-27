@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -9,9 +10,10 @@ from app.auth import CurrentUser, get_settings, require_contributor
 from app.config import Settings
 from app.db import get_conn
 from app.models import CherryPickUpdate
-from app.storage import PATCH_ID_RE, utc_now_iso
+from app.storage import PATCH_ID_RE, safe_path_under, utc_now_iso
 
 router = APIRouter()
+SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 @router.get("/api/targets/latest")
@@ -19,7 +21,7 @@ def get_latest_targets(
     order: Literal["activity", "commit_date"] = Query("activity"),
     untested_by: str | None = Query(None, description="Device slug to filter for untested targets"),
     include_cherrypicks: bool = Query(True),
-    min_tests: int = Query(1, ge=1),
+    min_tests: int = Query(1, ge=1, le=256),
     limit: int = Query(1, ge=1, le=50),
     settings: Settings = Depends(get_settings),
 ):
@@ -143,10 +145,21 @@ def get_latest_targets(
 def download_patch(patch_id: str, settings: Settings = Depends(get_settings)):
     if not PATCH_ID_RE.match(patch_id):
         raise HTTPException(status_code=400, detail="Invalid patch_id")
-    path = settings.patches_dir / f"{patch_id}.patch"
+    try:
+        path = safe_path_under(settings.patches_dir, settings.patches_dir / f"{patch_id}.patch")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid patch_id") from None
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Patch file not found")
-    return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/x-diff")
+    safe_name = SAFE_FILENAME_RE.sub("_", patch_id)
+    return PlainTextResponse(
+        path.read_text(encoding="utf-8"),
+        media_type="text/x-diff",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}.patch"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/api/targets/{target_key}/patches.mbox", response_class=PlainTextResponse)
@@ -168,7 +181,9 @@ def download_target_mbox(target_key: str, settings: Settings = Depends(get_setti
     chunks: list[str] = []
     for row in cp_rows:
         pid = row["patch_id"]
-        path = settings.patches_dir / f"{pid}.patch"
+        if not PATCH_ID_RE.match(pid):
+            raise HTTPException(status_code=400, detail="Invalid patch_id")
+        path = safe_path_under(settings.patches_dir, settings.patches_dir / f"{pid}.patch")
         if not path.is_file():
             raise HTTPException(
                 status_code=404,
@@ -176,7 +191,15 @@ def download_target_mbox(target_key: str, settings: Settings = Depends(get_setti
             )
         text = path.read_text(encoding="utf-8")
         chunks.append(text if text.endswith("\n") else text + "\n")
-    return PlainTextResponse("\n".join(chunks), media_type="application/mbox")
+    safe_name = SAFE_FILENAME_RE.sub("_", target_key)
+    return PlainTextResponse(
+        "\n".join(chunks),
+        media_type="application/mbox",
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_name}.mbox"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.patch("/api/cherrypicks/{patch_id}")

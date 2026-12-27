@@ -8,14 +8,7 @@ import {
   revokeToken,
   updateAdminUser,
 } from "./api.js";
-
-function escHtml(str) {
-  return String(str ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
+import { escHtml } from "./utils.js";
 
 export class AuthModal {
   constructor({ modalEl, bodyEl, closeBtn, backdropEl, onAuthChanged }) {
@@ -41,7 +34,7 @@ export class AuthModal {
 
   async render() {
     this.me = await fetchMe();
-    const { user, github_oauth_configured } = this.me;
+    const { user, github_oauth_configured, bootstrap_enabled } = this.me;
     const body = this.bodyEl;
     body.innerHTML = "";
 
@@ -55,30 +48,32 @@ export class AuthModal {
       } else {
         const note = document.createElement("div");
         note.style.cssText = "font-size:12px;color:var(--text-muted);background:var(--surface-alt);padding:10px;border-radius:6px;";
-        note.innerHTML = `GitHub OAuth is not configured yet (set <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code>). You can sign in locally with the server's bootstrap admin token from <code>data/bootstrap_admin_token.txt</code>.`;
+        note.innerHTML = `GitHub OAuth is not configured yet (set <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code>).`;
         body.appendChild(note);
       }
 
-      const bsForm = document.createElement("form");
-      bsForm.style.cssText = "display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border);padding-top:12px;";
-      bsForm.innerHTML =
-        `<label style="font-weight:600">Local Admin Bootstrap Login</label>` +
-        `<div class="field-row">` +
-        `<input type="password" name="token" placeholder="Paste bootstrap admin token…" required />` +
-        `<button class="btn btn-primary" type="submit">Sign in</button>` +
-        `</div>`;
-      bsForm.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const tok = new FormData(bsForm).get("token").toString().trim();
-        try {
-          await bootstrapLogin(tok);
-          await this.onAuthChanged();
-          await this.render();
-        } catch (err) {
-          alert(`Login failed: ${err.message}`);
-        }
-      });
-      body.appendChild(bsForm);
+      if (bootstrap_enabled) {
+        const bsForm = document.createElement("form");
+        bsForm.style.cssText = "display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border);padding-top:12px;";
+        bsForm.innerHTML =
+          `<label style="font-weight:600">Local Admin Bootstrap Login</label>` +
+          `<div class="field-row">` +
+          `<input type="password" name="token" placeholder="Paste bootstrap admin token…" required />` +
+          `<button class="btn btn-primary" type="submit">Sign in</button>` +
+          `</div>`;
+        bsForm.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          const tok = new FormData(bsForm).get("token").toString().trim();
+          try {
+            await bootstrapLogin(tok);
+            await this.onAuthChanged();
+            await this.render();
+          } catch (err) {
+            alert(`Login failed: ${err.message}`);
+          }
+        });
+        body.appendChild(bsForm);
+      }
       return;
     }
 
@@ -141,7 +136,7 @@ export class AuthModal {
         `<div style="font-weight:600;color:#15803d">Token created (copy now — shown once):</div>` +
         `<div class="code-snippet">${escHtml(this.lastCreatedToken.token)}</div>` +
         `<div style="font-size:11.5px;color:var(--text-muted)">Example agent submission command:</div>` +
-        `<div class="code-snippet">python3 openwrt-realtek-agent/scripts/collect-report.py \\\n  --ssh root@&lt;switch&gt; --openwrt-dir /path/to/openwrt \\\n  --submit ${escHtml(origin)} --token "${escHtml(this.lastCreatedToken.token)}"</div>`;
+        `<div class="code-snippet">export TESTMATRIX_TOKEN="${escHtml(this.lastCreatedToken.token)}"\npython3 openwrt-realtek-agent/scripts/collect-report.py \\\n  --ssh root@&lt;switch&gt; --openwrt-dir /path/to/openwrt \\\n  --submit ${escHtml(origin)}</div>`;
       body.appendChild(box);
     }
 
