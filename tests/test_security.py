@@ -261,3 +261,98 @@ write_json
     assert "\x1b" not in parsed["tests"][0]["cases"][0]["name"]
     assert "\x07" not in parsed["tests"][0]["cases"][0]["name"]
     assert slugify("__proto__") == "device-proto"
+
+
+def test_deployment_improvements(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from app.git_sync import GIT_LOW_MEM_CONFIG, GitMirror
+    from app.routers import api_auth
+
+    # 1. PermissionError on data_dir chmod does not crash Settings startup
+    real_chmod = subprocess.os.chmod
+
+    def fake_chmod(path, mode):
+        if Path(path) == tmp_path / "ext_data":
+            raise PermissionError("externally managed directory")
+        return real_chmod(path, mode)
+
+    monkeypatch.setattr("app.config.os.chmod", fake_chmod)
+    ext_settings = Settings(
+        data_dir=tmp_path / "ext_data",
+        openwrt_reference_repo=None,
+        bootstrap_admin_token="super-secret-bootstrap-token",
+        git_sync_interval_s=0,
+    )
+    assert ext_settings.data_dir.is_dir()
+
+    # 2. /healthz responds 200 to GET and HEAD, and 3. X-Forwarded-For rate limiting when trust_proxy_headers=True
+    api_auth._BOOTSTRAP_FAILS.clear()
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        openwrt_reference_repo=None,
+        bootstrap_admin_token="super-secret-bootstrap-token",
+        trust_proxy_headers=True,
+        git_sync_interval_s=0,
+    )
+    app = create_app(settings)
+    csrf = {"X-Requested-With": "rtm"}
+    with TestClient(app) as client:
+        r_get = client.get("/healthz")
+        assert r_get.status_code == 200 and r_get.json() == {"status": "ok"}
+        r_head = client.head("/healthz")
+        assert r_head.status_code == 200
+
+        # Spoofing leading X-Forwarded-For cannot bypass rate limit when proxy appends real client IP
+        for i in range(5):
+            r = client.post(
+                "/api/auth/bootstrap",
+                json={"token": "wrong"},
+                headers={**csrf, "X-Forwarded-For": f"10.0.0.{i}, 198.51.100.42"},
+            )
+            assert r.status_code == 401
+        r_blocked = client.post(
+            "/api/auth/bootstrap",
+            json={"token": "wrong"},
+            headers={**csrf, "X-Forwarded-For": "10.0.0.99, 198.51.100.42"},
+        )
+        assert r_blocked.status_code == 429
+
+        # Different real client IP behind proxy is not blocked
+        r_other = client.post(
+            "/api/auth/bootstrap",
+            json={"token": "wrong"},
+            headers={**csrf, "X-Forwarded-For": "203.0.113.7"},
+        )
+        assert r_other.status_code == 401
+
+    # 4. GitMirror persists low-memory git config on ensure_repo()
+    src = tmp_path / "tiny_repo"
+    src.mkdir()
+    env = {
+        **subprocess.os.environ,
+        "GIT_AUTHOR_NAME": "Dev",
+        "GIT_AUTHOR_EMAIL": "dev@example.com",
+        "GIT_COMMITTER_NAME": "Dev",
+        "GIT_COMMITTER_EMAIL": "dev@example.com",
+    }
+    subprocess.run(["git", "-C", str(src), "init", "-b", "main"], check=True, capture_output=True, env=env)
+    (src / "a.txt").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(src), "add", "."], check=True, capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(src), "commit", "-m", "init"], check=True, capture_output=True, env=env)
+
+    git_settings = Settings(
+        data_dir=tmp_path / "git_data",
+        openwrt_git_url=str(src),
+        openwrt_reference_repo=None,
+        git_sync_interval_s=0,
+    )
+    mirror = GitMirror(git_settings)
+    assert mirror.ensure_repo()
+    for key, expected in GIT_LOW_MEM_CONFIG:
+        val = subprocess.run(
+            ["git", "-C", str(mirror.repo_dir), "config", "--get", key],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        assert val == expected
+

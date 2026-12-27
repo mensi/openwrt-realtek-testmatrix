@@ -13,6 +13,15 @@ from app.db import get_conn
 logger = logging.getLogger(__name__)
 HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}\Z")
 
+GIT_LOW_MEM_CONFIG = (
+    ("pack.windowMemory", "32m"),
+    ("pack.packSizeLimit", "64m"),
+    ("pack.threads", "1"),
+    ("core.packedGitWindowSize", "16m"),
+    ("core.packedGitLimit", "64m"),
+)
+GIT_LOW_MEM_ARGS = [arg for k, v in GIT_LOW_MEM_CONFIG for arg in ("-c", f"{k}={v}")]
+
 
 def compute_patch_id(diff_text: str) -> str:
     proc = subprocess.run(
@@ -37,12 +46,18 @@ class GitMirror:
 
     def _run_git(self, args: list[str], *, check: bool = True, timeout: int = 120) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["git", "-C", str(self.repo_dir), *args],
+            ["git", *GIT_LOW_MEM_ARGS, "-C", str(self.repo_dir), *args],
             capture_output=True,
             text=True,
             check=check,
             timeout=timeout,
         )
+
+    def _configure_repo_limits(self) -> None:
+        if not self.repo_dir.exists():
+            return
+        for key, val in GIT_LOW_MEM_CONFIG:
+            self._run_git(["config", key, val], check=False, timeout=15)
 
     def _detect_main_ref(self) -> str:
         for ref in ("refs/heads/main", "refs/heads/master", "HEAD"):
@@ -54,10 +69,11 @@ class GitMirror:
 
     def ensure_repo(self) -> bool:
         if self.repo_dir.exists() and (self.repo_dir / "HEAD").is_file():
+            self._configure_repo_limits()
             self._detect_main_ref()
             return True
 
-        cmd = ["git", "clone", "--bare", "--filter=blob:none"]
+        cmd = ["git", *GIT_LOW_MEM_ARGS, "clone", "--bare", "--filter=blob:none"]
         ref_repo = self.settings.openwrt_reference_repo
         if ref_repo and (ref_repo / ".git").exists():
             cmd.extend(["--reference-if-able", str(ref_repo)])
@@ -65,6 +81,7 @@ class GitMirror:
 
         try:
             subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=300)
+            self._configure_repo_limits()
             self._detect_main_ref()
             return True
         except Exception as exc:
@@ -73,12 +90,13 @@ class GitMirror:
             if ref_repo and (ref_repo / ".git").exists():
                 try:
                     subprocess.run(
-                        ["git", "clone", "--bare", str(ref_repo), str(self.repo_dir)],
+                        ["git", *GIT_LOW_MEM_ARGS, "clone", "--bare", str(ref_repo), str(self.repo_dir)],
                         capture_output=True,
                         text=True,
                         check=True,
                         timeout=120,
                     )
+                    self._configure_repo_limits()
                     self._detect_main_ref()
                     return True
                 except Exception as exc2:
@@ -246,7 +264,7 @@ class GitMirror:
             return 0
 
         ref = self._detect_main_ref()
-        log_cmd = ["git", "-C", str(self.repo_dir), "log", f"-n{scan_depth}", "-p", ref]
+        log_cmd = ["git", *GIT_LOW_MEM_ARGS, "-C", str(self.repo_dir), "log", f"-n{scan_depth}", "-p", ref]
         if pathspec:
             log_cmd.extend(["--", pathspec])
 

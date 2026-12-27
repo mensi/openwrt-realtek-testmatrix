@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def _safe_chmod(path: Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except PermissionError:
+        logger.debug("Skipping chmod %o on externally managed path %s", mode, path)
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -18,7 +27,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
 def _load_or_create_secret(path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_file():
-        os.chmod(path, 0o600)
+        _safe_chmod(path, 0o600)
         return path.read_text(encoding="utf-8").strip()
     val = secrets.token_urlsafe(32)
     try:
@@ -29,7 +38,7 @@ def _load_or_create_secret(path: Path) -> str:
             os.close(fd)
         return val
     except FileExistsError:
-        os.chmod(path, 0o600)
+        _safe_chmod(path, 0o600)
         return path.read_text(encoding="utf-8").strip()
 
 
@@ -77,7 +86,7 @@ class Settings:
 
     def __post_init__(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.data_dir, 0o700)
+        _safe_chmod(self.data_dir, 0o700)
         (self.data_dir / "reports").mkdir(parents=True, exist_ok=True)
         (self.data_dir / "patches").mkdir(parents=True, exist_ok=True)
         if not self.secret_key:

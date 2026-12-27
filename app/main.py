@@ -7,12 +7,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import BASE_DIR, Settings
-from app.db import init_db
+from app.db import get_conn, init_db
 from app.git_sync import GitMirror
 from app.routers import api_auth, api_matrix, api_reports, api_targets
 
@@ -179,6 +179,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(api_matrix.router)
     app.include_router(api_reports.router)
     app.include_router(api_targets.router)
+
+    @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
+    def healthz():
+        try:
+            with get_conn(cfg.db_path) as conn:
+                conn.execute("SELECT 1").fetchone()
+        except Exception:
+            raise HTTPException(status_code=503, detail="Database unavailable") from None
+        return {"status": "ok"}
 
     static_dir: Path = BASE_DIR / "static"
     if static_dir.is_dir():

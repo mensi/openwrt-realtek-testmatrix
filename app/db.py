@@ -140,7 +140,10 @@ def init_db(db_path: Path) -> None:
         conn.executescript(SCHEMA_SQL)
         conn.commit()
     if db_path.is_file():
-        os.chmod(db_path, 0o600)
+        try:
+            os.chmod(db_path, 0o600)
+        except PermissionError:
+            pass
 
 
 @contextmanager

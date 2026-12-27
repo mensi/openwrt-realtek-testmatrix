@@ -47,6 +47,16 @@ def _first_header_val(val: str | None) -> str:
     return val.split(",", 1)[0].strip()
 
 
+def _client_ip(request: Request, settings: Settings) -> str:
+    if settings.trust_proxy_headers:
+        xff = request.headers.get("x-forwarded-for", "")
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if parts:
+            # Rightmost entry is appended by the trusted local reverse proxy
+            return parts[-1][:64]
+    return request.client.host if request.client else "unknown"
+
+
 def _is_https_request(request: Request, settings: Settings) -> bool:
     if settings.public_base_url:
         return settings.public_base_url.lower().startswith("https://")
@@ -178,8 +188,12 @@ def bootstrap_login(
     if not settings.bootstrap_enabled:
         raise HTTPException(status_code=403, detail="Bootstrap authentication is disabled")
 
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request, settings)
     now = time.monotonic()
+    if len(_BOOTSTRAP_FAILS) > 1024:
+        stale = [ip for ip, dq in _BOOTSTRAP_FAILS.items() if not dq or now - dq[-1] > _BOOTSTRAP_WINDOW_S]
+        for ip in stale:
+            _BOOTSTRAP_FAILS.pop(ip, None)
     q = _BOOTSTRAP_FAILS.setdefault(client_ip, collections.deque())
     while q and now - q[0] > _BOOTSTRAP_WINDOW_S:
         q.popleft()
