@@ -1,6 +1,7 @@
 # OpenWrt Realtek Test Matrix
 
-Lightweight web application for tracking `openwrt-realtek-agent` hardware test runs across OpenWrt `main` commits, cherry-picked patch stacks, SoC families (`RTL838x`, `RTL839x`, `RTL930x`, `RTL931x`), and participating switch models.
+100% vibe-coded, lightweight web application for tracking `openwrt-realtek-agent` hardware test runs across OpenWrt `main` commits,
+cherry-picked patch stacks, SoC families (`RTL838x`, `RTL839x`, `RTL930x`, `RTL931x`), and participating switch models.
 
 ## Architecture
 
