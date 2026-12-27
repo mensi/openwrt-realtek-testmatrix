@@ -1,0 +1,55 @@
+# OpenWrt Realtek Test Matrix
+
+Lightweight web application for tracking `openwrt-realtek-agent` hardware test runs across OpenWrt `main` commits, cherry-picked patch stacks, SoC families (`RTL838x`, `RTL839x`, `RTL930x`, `RTL931x`), and participating switch models.
+
+## Architecture
+
+- **Backend (`app/`)**: Python (`uv`) + FastAPI + SQLite (`WAL` mode) metadata index + immutable JSON report files (`data/reports/*.json`) + deduplicated patch diffs (`data/patches/<patch_id>.patch`) + a local blobless bare git mirror (`data/openwrt.git`).
+- **Frontend (`static/`)**: Zero-build vanilla ES modules + CSS Grid + SVG. All matrix merging (combining multiple/partial `-t` runs per `(target, device)`), per-test `main` ancestor baseline lookup, halo delta classification, and git-tree rendering run directly in the browser.
+- **Cherry-pick Identity**: Tested patch stacks are keyed by `(base_sha, ordered git patch-id --stable)` so independent local cherry-picks by different testers land on the exact same matrix row, and automated runners can fetch `/api/targets/{target_key}/patches.mbox` to `git am -3` the exact same stack.
+
+## Quick Start
+
+```bash
+cd /workspace/openwrt-realtek-testmatrix
+uv sync
+uv run python scripts/seed_from_agent.py   # optional: seed existing devices & logs
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8080
+```
+
+## Configuration (Environment Variables)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATA_DIR` | `./data` | Directory for SQLite DB, `reports/*.json`, `patches/*.patch`, and `openwrt.git` |
+| `OPENWRT_GIT_URL` | `https://github.com/openwrt/openwrt.git` | Upstream OpenWrt git mirror URL |
+| `OPENWRT_REFERENCE_REPO` | `/workspace/openwrt` (if present) | Optional local git reference repo for fast initial bare clone |
+| `AGENT_TESTS_JSON` | `/workspace/openwrt-realtek-agent/tests/tests.json` | Test catalog (falls back to bundled `app/default_tests.json`) |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | _(unset)_ | GitHub OAuth App credentials |
+| `ADMIN_GITHUB_USERS` | _(unset)_ | Comma-separated GitHub usernames granted admin rights |
+| `ALLOW_ALL_GITHUB_USERS` | `false` | If `false`, new GitHub logins await admin approval before minting tokens |
+| `BOOTSTRAP_ADMIN_TOKEN` | auto-generated in `data/bootstrap_admin_token.txt` | Local admin sign-in token for initial setup or dev without GitHub OAuth |
+| `GIT_SYNC_INTERVAL_S` | `300` | Periodic `git fetch` + merged `patch-id` scan interval (`0` disables) |
+
+## Submitting Test Reports
+
+Using `openwrt-realtek-agent/scripts/collect-report.py`:
+
+```bash
+python3 /workspace/openwrt-realtek-agent/scripts/collect-report.py \
+  --ssh root@<switch> \
+  --openwrt-dir /workspace/openwrt \
+  --pr 27968 \
+  --submit http://127.0.0.1:8080 \
+  --token "$TESTMATRIX_TOKEN"
+```
+
+## Automated Cross-Device Testing Endpoint
+
+Poll `GET /api/targets/latest` to discover newly tested commits and cherry-pick stacks:
+
+```bash
+curl -s "http://127.0.0.1:8080/api/targets/latest?untested_by=linksys-lgs352c&limit=5"
+```
+
+Query parameters: `order=activity|commit_date`, `untested_by=<device_slug>`, `include_cherrypicks=true|false`, `min_tests=1`, `limit=1..50`. See `scripts/poll_and_test_example.sh` for a complete worktree + `patches.mbox` polling example.

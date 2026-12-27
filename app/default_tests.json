@@ -1,0 +1,598 @@
+{
+  "schema_version": 1,
+  "categories": [
+    {"id": "eth", "label": "Conduit & Ethernet"},
+    {"id": "bridge", "label": "Bridge & VLAN"},
+    {"id": "l2", "label": "FDB, Port & Multicast"},
+    {"id": "lag", "label": "LAG / Bonding"},
+    {"id": "l3", "label": "L3 Hardware Routing"},
+    {"id": "tc", "label": "TC Flower & Netfilter"},
+    {"id": "qos", "label": "QoS, Pause & PTP"}
+  ],
+  "tests": [
+    {
+      "id": "l3-standalone-vlan-routing",
+      "script": "l3-standalone-vlan-routing.sh",
+      "category": "l3",
+      "loops": 1,
+      "run_order": 1,
+      "summary": "Routing between VLAN uppers of one standalone port, received tagged"
+    },
+    {
+      "id": "bridge-leave-vlan-crash",
+      "script": "bridge-leave-vlan-crash.sh",
+      "category": "bridge",
+      "loops": 1,
+      "run_order": 2,
+      "summary": "Leaving a VLAN-unaware bridge while a VLAN upper exists does not crash the kernel"
+    },
+    {
+      "id": "l3-ipv6-src-route",
+      "script": "l3-ipv6-src-route.sh",
+      "category": "l3",
+      "loops": 0,
+      "run_order": 3,
+      "summary": "A route next to a source-specific one is let go once deleted"
+    },
+    {
+      "id": "eth-tx-reclaim",
+      "script": "eth-tx-reclaim.sh",
+      "category": "eth",
+      "loops": 1,
+      "run_order": 4,
+      "summary": "Ethernet driver frees sent frames even when nothing is received"
+    },
+    {
+      "id": "conduit-frames",
+      "script": "conduit-frames.sh",
+      "category": "eth",
+      "loops": 2,
+      "run_order": 5,
+      "summary": "Frames sent by eth0 for itself leave through no switch port"
+    },
+    {
+      "id": "conduit-stats",
+      "script": "conduit-stats.sh",
+      "category": "eth",
+      "loops": 1,
+      "run_order": 6,
+      "summary": "eth0 counts packets and bytes sent and received"
+    },
+    {
+      "id": "rx-checksum",
+      "script": "rx-checksum.sh",
+      "category": "eth",
+      "loops": 1,
+      "run_order": 7,
+      "summary": "CPU detects bad UDP, TCP and ICMP checksums on IPv4 and IPv6"
+    },
+    {
+      "id": "cpu-forward-rate",
+      "script": "cpu-forward-rate.sh",
+      "category": "eth",
+      "loops": 2,
+      "run_order": 8,
+      "summary": "CPU routing throughput measurement using RTL838x hardware packet generator"
+    },
+    {
+      "id": "fdb-cross-db-vlan",
+      "script": "fdb-cross-db-vlan.sh",
+      "category": "l2",
+      "loops": 1,
+      "run_order": 9,
+      "summary": "Tagged host FDB entries of a port and its bridge do not interfere"
+    },
+    {
+      "id": "bridge-ageing-range",
+      "script": "bridge-ageing-range.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 10,
+      "summary": "Ageing time of 0 and very long ageing times behave as expected"
+    },
+    {
+      "id": "bridge-basics",
+      "script": "bridge-basics.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 11,
+      "summary": "Learning, moving, ageing, flood flags, VLAN membership, TPIDs, locked ports and MAB"
+    },
+    {
+      "id": "bridge-wire-rate",
+      "script": "bridge-wire-rate.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 12,
+      "summary": "64, 512 and 1518 byte frames at wire rate with no loss"
+    },
+    {
+      "id": "bridge-vlan-leave",
+      "script": "bridge-vlan-leave.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 13,
+      "summary": "Port leaving a VLAN forgets what it learnt there and nothing else"
+    },
+    {
+      "id": "port-pause",
+      "script": "port-pause.sh",
+      "category": "qos",
+      "loops": 2,
+      "run_order": 14,
+      "summary": "Pause frame generation and obeying follow ethtool -A settings"
+    },
+    {
+      "id": "port-speeds",
+      "script": "port-speeds.sh",
+      "category": "qos",
+      "loops": 2,
+      "run_order": 15,
+      "summary": "Frames of every length and short bursts pass at 100 and 10 Mbit/s"
+    },
+    {
+      "id": "ptp-hwtstamp",
+      "script": "ptp-hwtstamp.sh",
+      "category": "qos",
+      "loops": 2,
+      "run_order": 16,
+      "summary": "PTP hardware clock and hardware timestamps on event messages"
+    },
+    {
+      "id": "bridge-hairpin",
+      "script": "bridge-hairpin.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 17,
+      "summary": "Bridge port hairpin mode for known, unknown, broadcast and multicast frames"
+    },
+    {
+      "id": "bridge-fdb-flush",
+      "script": "bridge-fdb-flush.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 18,
+      "summary": "Flushing FDB of a port, VLAN or bridge clears hardware entries"
+    },
+    {
+      "id": "bridge-port-vlan-upper",
+      "script": "bridge-port-vlan-upper.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 19,
+      "summary": "VLAN upper on a VLAN-unaware bridge port receives its frames instead of the bridge"
+    },
+    {
+      "id": "bridge-ageing",
+      "script": "bridge-ageing.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 20,
+      "summary": "Longer ageing time after a short one reaches hardware"
+    },
+    {
+      "id": "bridge-bad-source",
+      "script": "bridge-bad-source.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 21,
+      "summary": "Group, broadcast or zero source MAC frames are not forwarded or learnt"
+    },
+    {
+      "id": "bridge-foreign-port",
+      "script": "bridge-foreign-port.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 22,
+      "summary": "Foreign bridge port receives unknown unicast and broadcast once per flood flag"
+    },
+    {
+      "id": "bridge-multicast",
+      "script": "bridge-multicast.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 23,
+      "summary": "Static MDB, IGMPv2/v3 and MLDv1/v2 joins/leaves, shared MAC groups and VLAN queries"
+    },
+    {
+      "id": "port-separation",
+      "script": "port-separation.sh",
+      "category": "l2",
+      "loops": 2,
+      "run_order": 24,
+      "summary": "No leakage between standalone, separate bridges, different PVIDs or isolated ports"
+    },
+    {
+      "id": "l2-bucket",
+      "script": "l2-bucket.sh",
+      "category": "l2",
+      "loops": 2,
+      "run_order": 25,
+      "summary": "L2 hash bucket overflow into CAM, moving and flushing"
+    },
+    {
+      "id": "host-delivery",
+      "script": "host-delivery.sh",
+      "category": "l2",
+      "loops": 1,
+      "run_order": 26,
+      "summary": "CPU receives own/secondary MACs, broadcast, groups, promiscuous, STP, LLDP, 802.1X, PTP"
+    },
+    {
+      "id": "bridge-vrrp",
+      "script": "bridge-vrrp.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 27,
+      "summary": "VRRP virtual MAC takeover with and without VLAN filtering"
+    },
+    {
+      "id": "bridge-jumbo",
+      "script": "bridge-jumbo.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 28,
+      "summary": "Jumbo frames between ports and to/from CPU verified byte-for-byte"
+    },
+    {
+      "id": "bridge-unaware-isolation",
+      "script": "bridge-unaware-isolation.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 29,
+      "summary": "Two VLAN-unaware bridges learn the same MAC separately and preserve 802.1Q tags"
+    },
+    {
+      "id": "bridge-qinq",
+      "script": "bridge-qinq.sh",
+      "category": "bridge",
+      "loops": 2,
+      "run_order": 30,
+      "summary": "802.1ad S-tag push/pop, C-tag preservation and S-VLAN isolation"
+    },
+    {
+      "id": "l3-hw-contract",
+      "script": "l3-hw-contract.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 31,
+      "summary": "IPv4/IPv6 hardware routing: TTL, Time Exceeded, longest prefix and router MAC changes"
+    },
+    {
+      "id": "l3-ipv6-host-route",
+      "script": "l3-ipv6-host-route.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 32,
+      "summary": "Direct IPv6 host routes offloaded in both directions and cleaned up on delete"
+    },
+    {
+      "id": "l3-ipv4-host-route",
+      "script": "l3-ipv4-host-route.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 33,
+      "summary": "Direct IPv4 host routes offloaded and moved between devices"
+    },
+    {
+      "id": "l3-mtu",
+      "script": "l3-mtu.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 34,
+      "summary": "Routed packets exceeding egress or route MTU fragment or trigger ICMP"
+    },
+    {
+      "id": "l3-lag",
+      "script": "l3-lag.sh",
+      "category": "l3",
+      "loops": 3,
+      "run_order": 35,
+      "summary": "IPv4/IPv6 hardware routes out of a standalone bond across member changes"
+    },
+    {
+      "id": "l3-forwarding-off",
+      "script": "l3-forwarding-off.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 36,
+      "summary": "No hardware routing when IPv4 or IPv6 forwarding is disabled"
+    },
+    {
+      "id": "l3-vrf",
+      "script": "l3-vrf.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 37,
+      "summary": "Hardware routing alongside an empty VRF/l3mdev rule and isolation of VRF ingress"
+    },
+    {
+      "id": "l3-vlan-separation",
+      "script": "l3-vlan-separation.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 38,
+      "summary": "Hardware routing only from routed VLANs, not bridged-only VLANs"
+    },
+    {
+      "id": "l3-vlan-many",
+      "script": "l3-vlan-many.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 39,
+      "summary": "VLAN separation with 300 VLANs exceeding hardware router interface table"
+    },
+    {
+      "id": "l3-bridge-vid",
+      "script": "l3-bridge-vid.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 40,
+      "summary": "Routes through a bridge across VID changes and before first port joins"
+    },
+    {
+      "id": "l3-bridge-port-vlan",
+      "script": "l3-bridge-port-vlan.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 41,
+      "summary": "Routing between VLAN uppers on a bridge port (aware and unaware bridges)"
+    },
+    {
+      "id": "nexthop-conflicts",
+      "script": "nexthop-conflicts.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 42,
+      "summary": "Shared gateway (MAC, VID) across standalone routes, static FDB and bridge routes"
+    },
+    {
+      "id": "l3-isolation",
+      "script": "l3-isolation.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 43,
+      "summary": "Hardware routing respects port isolation"
+    },
+    {
+      "id": "tc-vs-l3",
+      "script": "tc-vs-l3.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 44,
+      "summary": "tc flower drop/trap precedence against offloaded routes and pref order"
+    },
+    {
+      "id": "tc-flower",
+      "script": "tc-flower.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 45,
+      "summary": "tc flower match keys, pass/trap/mirror actions and rule counters"
+    },
+    {
+      "id": "tc-flower-many",
+      "script": "tc-flower-many.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 46,
+      "summary": "tc flower table capacity, overlapping pref order and multi-block spillover"
+    },
+    {
+      "id": "nft-order",
+      "script": "nft-order.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 47,
+      "summary": "Offloaded nftables chain rule ordering across transactions and VLAN tags"
+    },
+    {
+      "id": "tc-mirror",
+      "script": "tc-mirror.sh",
+      "category": "tc",
+      "loops": 3,
+      "run_order": 48,
+      "summary": "Port mirroring (matchall mirred egress mirror) for rx, tx and CPU frames"
+    },
+    {
+      "id": "tc-redirect",
+      "script": "tc-redirect.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 49,
+      "summary": "Flower mirred egress redirect and mirror across bridges, isolation and VLANs"
+    },
+    {
+      "id": "tc-lastused",
+      "script": "tc-lastused.sh",
+      "category": "tc",
+      "loops": 1,
+      "run_order": 50,
+      "summary": "Offloaded tc rule lastused timestamps"
+    },
+    {
+      "id": "tc-sample",
+      "script": "tc-sample.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 51,
+      "summary": "Flower action sample via psample: rate, port, payload and cleanup"
+    },
+    {
+      "id": "tc-actions",
+      "script": "tc-actions.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 52,
+      "summary": "Flower DSCP rewrite (preserving ECN and checksum) and skbedit priority"
+    },
+    {
+      "id": "tc-shared-block",
+      "script": "tc-shared-block.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 53,
+      "summary": "Shared tc block / nft chain across ports, counters and dynamic port membership"
+    },
+    {
+      "id": "tc-rate",
+      "script": "tc-rate.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 54,
+      "summary": "Port and flower policers and root TBF rate limiting"
+    },
+    {
+      "id": "l3-write-failure",
+      "script": "l3-write-failure.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 55,
+      "summary": "Route recovery after injected hardware table write failure"
+    },
+    {
+      "id": "qos-ets-qtbf",
+      "script": "qos-ets-qtbf.sh",
+      "category": "qos",
+      "loops": 2,
+      "run_order": 56,
+      "summary": "Root ETS strict/weighted scheduling and per-queue TBF"
+    },
+    {
+      "id": "qos-prio",
+      "script": "qos-prio.sh",
+      "category": "qos",
+      "loops": 2,
+      "run_order": 57,
+      "summary": "Frame priority classification from VLAN PCP, DSCP, port default and DCB"
+    },
+    {
+      "id": "port-congestion",
+      "script": "port-congestion.sh",
+      "category": "qos",
+      "loops": 3,
+      "run_order": 58,
+      "summary": "Bursts to a free port survive while another port is heavily congested"
+    },
+    {
+      "id": "qos-red",
+      "script": "qos-red.sh",
+      "category": "qos",
+      "loops": 3,
+      "run_order": 59,
+      "summary": "RED queue length management on a slow congested port"
+    },
+    {
+      "id": "two-bridges",
+      "script": "two-bridges.sh",
+      "category": "bridge",
+      "loops": 3,
+      "run_order": 60,
+      "summary": "Two bridges hosting identical MAC addresses (unaware, different/same VLAN)"
+    },
+    {
+      "id": "l3-flowtable",
+      "script": "l3-flowtable.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 61,
+      "summary": "nftables flowtable hardware offload lifecycle (idle, close, move)"
+    },
+    {
+      "id": "l3-gateway-gone",
+      "script": "l3-gateway-gone.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 62,
+      "summary": "Route offloads once gateway is learnt and releases when neighbour disappears"
+    },
+    {
+      "id": "l3-gateway-idle",
+      "script": "l3-gateway-idle.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 63,
+      "summary": "Receive-only gateway stays probed and offloaded during one-way traffic"
+    },
+    {
+      "id": "l3-gateway-late",
+      "script": "l3-gateway-late.sh",
+      "category": "l3",
+      "loops": 1,
+      "run_order": 64,
+      "summary": "Route offloads promptly when its gateway speaks up despite another silent gateway"
+    },
+    {
+      "id": "l3-gateway-move",
+      "script": "l3-gateway-move.sh",
+      "category": "l3",
+      "loops": 3,
+      "run_order": 65,
+      "summary": "Gateway moving between ordinary and isolated port without netlink event"
+    },
+    {
+      "id": "lag-hw",
+      "script": "lag-hw.sh",
+      "category": "lag",
+      "loops": 3,
+      "run_order": 66,
+      "summary": "Hardware LAG hashing, failover, member join/leave and routing"
+    },
+    {
+      "id": "fdb-dump",
+      "script": "fdb-dump.sh",
+      "category": "l2",
+      "loops": 3,
+      "run_order": 67,
+      "summary": "bridge fdb show lists every static, learned and LAG MAC exactly once"
+    },
+    {
+      "id": "lag-static-fdb",
+      "script": "lag-static-fdb.sh",
+      "category": "lag",
+      "loops": 3,
+      "run_order": 68,
+      "summary": "Static FDB entry on a bond across member failures and moves"
+    },
+    {
+      "id": "tc-flower-lag",
+      "script": "tc-flower-lag.sh",
+      "category": "tc",
+      "loops": 3,
+      "run_order": 69,
+      "summary": "tc flower rule on a LAG member acts on that member only"
+    },
+    {
+      "id": "lag-multicast",
+      "script": "lag-multicast.sh",
+      "category": "lag",
+      "loops": 3,
+      "run_order": 70,
+      "summary": "Multicast group on a bond delivers once across member failover and cleanup"
+    },
+    {
+      "id": "l3-zero-prefix",
+      "script": "l3-zero-prefix.sh",
+      "category": "l3",
+      "loops": 0,
+      "run_order": 71,
+      "summary": "Replacing a 0.0.0.0/8 or 127.77.0.0/16 route lets go of the old route and device"
+    },
+    {
+      "id": "l3-ipv4-via-ipv6",
+      "script": "l3-ipv4-via-ipv6.sh",
+      "category": "l3",
+      "loops": 2,
+      "run_order": 72,
+      "summary": "IPv4 routes with IPv6 nexthops work and clean up after deletion"
+    },
+    {
+      "id": "tc-offload-off",
+      "script": "tc-offload-off.sh",
+      "category": "tc",
+      "loops": 2,
+      "run_order": 73,
+      "summary": "tc rule is removed from hardware when deleted after hw-tc-offload off"
+    }
+  ]
+}

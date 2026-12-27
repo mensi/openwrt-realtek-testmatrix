@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenWrt Realtek Test Matrix</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <h1>OpenWrt Realtek Test Matrix</h1>
+      </div>
+      <div class="legend" aria-label="Dot legend">
+        <span class="legend-item"><i class="dot dot-ok"></i>ok</span>
+        <span class="legend-item"><i class="dot dot-fail"></i>fail</span>
+        <span class="legend-item"><i class="dot dot-abort"></i>abort</span>
+        <span class="legend-item"><i class="dot dot-skip"></i>skip</span>
+        <span class="legend-item"><i class="dot dot-ok halo-pass"></i>newly passing / improved</span>
+        <span class="legend-item"><i class="dot dot-fail halo-fail"></i>newly failing / regressed</span>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <a class="btn btn-ghost" href="/api/targets/latest" target="_blank" rel="noopener" title="JSON endpoint for automated test runners">Latest Target API</a>
+      <button id="authBtn" class="btn btn-primary" type="button">Sign in</button>
+    </div>
+  </header>
+
+  <section class="toolbar">
+    <div class="toolbar-group" id="categoryFilters" aria-label="Filter by test category"></div>
+    <div class="toolbar-group toolbar-controls">
+      <label class="toggle">
+        <input type="checkbox" id="changesOnlyToggle" />
+        <span>Highlight changes only</span>
+      </label>
+      <input
+        type="search"
+        id="searchInput"
+        class="search-input"
+        placeholder="Filter test, commit, #PR, device…"
+        autocomplete="off"
+      />
+      <button id="refreshBtn" class="btn btn-ghost" type="button" title="Reload matrix data">Refresh</button>
+    </div>
+  </section>
+
+  <main class="matrix-viewport" id="matrixViewport">
+    <div class="loading-state" id="loadingState">Loading test matrix…</div>
+  </main>
+
+  <div id="tooltip" class="tooltip hidden" role="tooltip"></div>
+
+  <aside id="detailDrawer" class="drawer hidden" aria-label="Test details">
+    <div class="drawer-backdrop" id="drawerBackdrop"></div>
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div id="drawerTitle"></div>
+        <button id="drawerClose" class="btn btn-ghost" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </div>
+  </aside>
+
+  <div id="authModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Account and API tokens">
+    <div class="modal-backdrop" id="authModalBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Account &amp; Agent API Tokens</h2>
+        <button id="authModalClose" class="btn btn-ghost" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="authModalBody"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>
