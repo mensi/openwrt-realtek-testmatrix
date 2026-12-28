@@ -50,6 +50,54 @@ export function computeDelta(curr, base) {
   return "none";
 }
 
+export function mergeMatrixPage(prevData, nextData) {
+  if (!prevData) return nextData;
+
+  const commitMap = new Map();
+  for (const mc of prevData.main_commits || []) commitMap.set(mc.sha, mc);
+  for (const mc of nextData.main_commits || []) commitMap.set(mc.sha, mc);
+  const mainCommits = [...commitMap.values()].sort((a, b) => {
+    const ap = a.main_position != null;
+    const bp = b.main_position != null;
+    if (ap !== bp) return bp ? 1 : -1;
+    if ((a.main_position ?? -1) !== (b.main_position ?? -1)) {
+      return (b.main_position ?? -1) - (a.main_position ?? -1);
+    }
+    return (b.committed_at || "").localeCompare(a.committed_at || "");
+  });
+  for (let i = 0; i < mainCommits.length; i++) {
+    if (i + 1 < mainCommits.length) {
+      const pc = mainCommits[i].main_position;
+      const pp = mainCommits[i + 1].main_position;
+      mainCommits[i].commits_since_older = pc != null && pp != null && pc > pp ? pc - pp : null;
+    } else if (nextData.main_commits?.length) {
+      const lastNext = nextData.main_commits[nextData.main_commits.length - 1];
+      if (lastNext.sha === mainCommits[i].sha) {
+        mainCommits[i].commits_since_older = lastNext.commits_since_older ?? null;
+      }
+    }
+  }
+
+  const targetMap = new Map();
+  for (const t of prevData.targets || []) targetMap.set(t.target_key, t);
+  for (const t of nextData.targets || []) targetMap.set(t.target_key, t);
+
+  const reportMap = new Map();
+  for (const r of prevData.reports || []) reportMap.set(r.id, r);
+  for (const r of nextData.reports || []) reportMap.set(r.id, r);
+
+  return {
+    catalog: nextData.catalog || prevData.catalog,
+    devices: nextData.devices || prevData.devices,
+    main_commits: mainCommits,
+    targets: [...targetMap.values()],
+    cherry_picks: { ...(prevData.cherry_picks || {}), ...(nextData.cherry_picks || {}) },
+    reports: [...reportMap.values()],
+    window_baselines: nextData.window_baselines || {},
+    pagination: nextData.pagination || prevData.pagination,
+  };
+}
+
 export function buildMatrixModel(data) {
   const orderedTests = buildOrderedTests(data.catalog || { categories: [], tests: [] });
   const testIds = orderedTests.map((t) => t.id);
@@ -135,7 +183,7 @@ export function buildMatrixModel(data) {
   const mainIndexBySha = new Map();
   mainCommits.forEach((mc, idx) => mainIndexBySha.set(mc.sha, idx));
 
-  // Helper: find per-test baseline for (deviceSlug, testId, startMainIdx)
+  // Helper: find per-test baseline for (deviceSlug, testId, startMainIdx), falling back to window_baselines
   function findBaseline(deviceSlug, testId, startMainIdx) {
     for (let i = startMainIdx; i < mainCommits.length; i++) {
       const sha = mainCommits[i].sha;
@@ -152,6 +200,15 @@ export function buildMatrixModel(data) {
           reportId: t.source_report_id,
         };
       }
+    }
+    const wb = data.window_baselines?.[deviceSlug]?.[testId];
+    if (wb) {
+      return {
+        test: wb,
+        baseSha: wb.base_sha,
+        baseShortSha: wb.base_short_sha || (wb.base_sha || "").slice(0, 10),
+        reportId: wb.report_id,
+      };
     }
     return null;
   }
@@ -271,5 +328,6 @@ export function buildMatrixModel(data) {
     familyGroups,
     rows,
     cherryPicksMap: data.cherry_picks || {},
+    pagination: data.pagination || null,
   };
 }

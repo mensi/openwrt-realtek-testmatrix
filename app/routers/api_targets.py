@@ -27,15 +27,15 @@ def get_latest_targets(
 ):
     with get_conn(settings.db_path) as conn:
         order_sql = (
-            "t.latest_activity_at DESC, COALESCE(gc.main_position, 0) DESC, t.is_main_only ASC"
+            "t.latest_activity_at DESC, t.base_main_position DESC, t.is_main_only ASC"
             if order == "activity"
-            else "(gc.main_position IS NOT NULL) DESC, gc.main_position DESC, gc.committed_at DESC, t.is_main_only ASC, t.latest_activity_at DESC"
+            else "t.base_main_position DESC, t.base_committed_at DESC, t.is_main_only ASC, t.latest_activity_at DESC"
         )
         where_parts = ["EXISTS (SELECT 1 FROM reports r WHERE r.target_key = t.target_key)"]
         if not include_cherrypicks:
             where_parts.append("t.is_main_only = 1")
 
-        rows = conn.execute(
+        cur = conn.execute(
             f"""
             SELECT t.target_key, t.base_sha, t.is_main_only, t.created_at, t.latest_activity_at,
                    gc.short_sha, gc.subject, gc.author_name, gc.committed_at, gc.main_position
@@ -44,96 +44,100 @@ def get_latest_targets(
             WHERE {' AND '.join(where_parts)}
             ORDER BY {order_sql}
             """
-        ).fetchall()
+        )
 
         results: list[dict[str, Any]] = []
-        for row in rows:
-            tk = row["target_key"]
-            rep_rows = conn.execute(
-                "SELECT id, device_slug, is_partial, tested_count FROM reports WHERE target_key = ?",
-                (tk,),
-            ).fetchall()
-            if not rep_rows:
-                continue
-
-            tested_devices = sorted({r["device_slug"] for r in rep_rows})
-            test_rows = conn.execute(
-                """
-                SELECT DISTINCT rt.test_id, r.device_slug
-                FROM report_tests rt
-                JOIN reports r ON r.id = rt.report_id
-                WHERE r.target_key = ?
-                """,
-                (tk,),
-            ).fetchall()
-            all_tested_tests = sorted({r["test_id"] for r in test_rows})
-            if len(all_tested_tests) < min_tests:
-                continue
-
-            missing_for_device: list[str] | None = None
-            if untested_by:
-                dev_tests = {r["test_id"] for r in test_rows if r["device_slug"] == untested_by}
-                missing = sorted(set(all_tested_tests) - dev_tests)
-                if not missing:
-                    continue
-                missing_for_device = missing
-
-            cp_rows = conn.execute(
-                """
-                SELECT tcp.seq, cp.patch_id, cp.orig_sha, cp.subject, cp.author_name, cp.authored_at,
-                       cp.pr_number, cp.git_ref, cp.note, cp.has_patch_file, cp.merged_in_sha
-                FROM target_cherry_picks tcp
-                JOIN cherry_picks cp ON cp.patch_id = tcp.patch_id
-                WHERE tcp.target_key = ?
-                ORDER BY tcp.seq ASC
-                """,
-                (tk,),
-            ).fetchall()
-            cherry_picks = [
-                {
-                    "seq": c["seq"],
-                    "patch_id": c["patch_id"],
-                    "orig_sha": c["orig_sha"],
-                    "subject": c["subject"],
-                    "author_name": c["author_name"],
-                    "authored_at": c["authored_at"],
-                    "pr_number": c["pr_number"],
-                    "git_ref": c["git_ref"],
-                    "note": c["note"],
-                    "has_patch": bool(c["has_patch_file"]),
-                    "patch_url": f"/api/patches/{c['patch_id']}.patch" if c["has_patch_file"] else None,
-                    "merged_in_sha": c["merged_in_sha"],
-                }
-                for c in cp_rows
-            ]
-            all_patches = all(cp["has_patch"] for cp in cherry_picks)
-            is_full = any(not bool(r["is_partial"]) and int(r["tested_count"]) >= 20 for r in rep_rows)
-
-            item: dict[str, Any] = {
-                "target_key": tk,
-                "is_main_only": bool(row["is_main_only"]),
-                "base_commit": {
-                    "sha": row["base_sha"],
-                    "short_sha": row["short_sha"] or row["base_sha"][:10],
-                    "subject": row["subject"] or "",
-                    "author_name": row["author_name"] or "",
-                    "committed_at": row["committed_at"] or "",
-                    "main_position": row["main_position"],
-                },
-                "cherry_picks": cherry_picks,
-                "all_patches_available": all_patches,
-                "patches_mbox_url": f"/api/targets/{tk}/patches.mbox" if cherry_picks else None,
-                "tested_devices": tested_devices,
-                "tested_tests": all_tested_tests,
-                "is_full_suite_tested": is_full,
-                "latest_activity_at": row["latest_activity_at"],
-            }
-            if missing_for_device is not None:
-                item["missing_tests_for_device"] = missing_for_device
-
-            results.append(item)
-            if len(results) >= limit:
+        while len(results) < limit:
+            batch = cur.fetchmany(25)
+            if not batch:
                 break
+            for row in batch:
+                tk = row["target_key"]
+                rep_rows = conn.execute(
+                    "SELECT id, device_slug, is_partial, tested_count FROM reports WHERE target_key = ?",
+                    (tk,),
+                ).fetchall()
+                if not rep_rows:
+                    continue
+
+                tested_devices = sorted({r["device_slug"] for r in rep_rows})
+                test_rows = conn.execute(
+                    """
+                    SELECT DISTINCT rt.test_id, r.device_slug
+                    FROM report_tests rt
+                    JOIN reports r ON r.id = rt.report_id
+                    WHERE r.target_key = ?
+                    """,
+                    (tk,),
+                ).fetchall()
+                all_tested_tests = sorted({r["test_id"] for r in test_rows})
+                if len(all_tested_tests) < min_tests:
+                    continue
+
+                missing_for_device: list[str] | None = None
+                if untested_by:
+                    dev_tests = {r["test_id"] for r in test_rows if r["device_slug"] == untested_by}
+                    missing = sorted(set(all_tested_tests) - dev_tests)
+                    if not missing:
+                        continue
+                    missing_for_device = missing
+
+                cp_rows = conn.execute(
+                    """
+                    SELECT tcp.seq, cp.patch_id, cp.orig_sha, cp.subject, cp.author_name, cp.authored_at,
+                           cp.pr_number, cp.git_ref, cp.note, cp.has_patch_file, cp.merged_in_sha
+                    FROM target_cherry_picks tcp
+                    JOIN cherry_picks cp ON cp.patch_id = tcp.patch_id
+                    WHERE tcp.target_key = ?
+                    ORDER BY tcp.seq ASC
+                    """,
+                    (tk,),
+                ).fetchall()
+                cherry_picks = [
+                    {
+                        "seq": c["seq"],
+                        "patch_id": c["patch_id"],
+                        "orig_sha": c["orig_sha"],
+                        "subject": c["subject"],
+                        "author_name": c["author_name"],
+                        "authored_at": c["authored_at"],
+                        "pr_number": c["pr_number"],
+                        "git_ref": c["git_ref"],
+                        "note": c["note"],
+                        "has_patch": bool(c["has_patch_file"]),
+                        "patch_url": f"/api/patches/{c['patch_id']}.patch" if c["has_patch_file"] else None,
+                        "merged_in_sha": c["merged_in_sha"],
+                    }
+                    for c in cp_rows
+                ]
+                all_patches = all(cp["has_patch"] for cp in cherry_picks)
+                is_full = any(not bool(r["is_partial"]) and int(r["tested_count"]) >= 20 for r in rep_rows)
+
+                item: dict[str, Any] = {
+                    "target_key": tk,
+                    "is_main_only": bool(row["is_main_only"]),
+                    "base_commit": {
+                        "sha": row["base_sha"],
+                        "short_sha": row["short_sha"] or row["base_sha"][:10],
+                        "subject": row["subject"] or "",
+                        "author_name": row["author_name"] or "",
+                        "committed_at": row["committed_at"] or "",
+                        "main_position": row["main_position"],
+                    },
+                    "cherry_picks": cherry_picks,
+                    "all_patches_available": all_patches,
+                    "patches_mbox_url": f"/api/targets/{tk}/patches.mbox" if cherry_picks else None,
+                    "tested_devices": tested_devices,
+                    "tested_tests": all_tested_tests,
+                    "is_full_suite_tested": is_full,
+                    "latest_activity_at": row["latest_activity_at"],
+                }
+                if missing_for_device is not None:
+                    item["missing_tests_for_device"] = missing_for_device
+
+                results.append(item)
+                if len(results) >= limit:
+                    break
 
     return {
         "target": results[0] if results else None,

@@ -15,17 +15,57 @@ function matchesSearchRow(row, query) {
 }
 
 export function renderMatrixTable(container, model, filters, callbacks) {
-  const { familyGroups, devices, orderedTests, rows } = model;
-  if (!rows.length || !devices.length) {
-    container.innerHTML = `<div class="empty-state">No test reports yet. Sign in to generate an agent token and submit results via <code>scripts/collect-report.py</code>.</div>`;
-    return;
-  }
+  const { familyGroups, devices, orderedTests, rows, pagination } = model;
+  const devBySlug = new Map(devices.map((d) => [d.slug, d]));
+  const testById = new Map(orderedTests.map((t) => [t.id, t]));
 
   const q = (filters.search || "").trim().toLowerCase();
   const matchingTestIds = new Set(
     q ? orderedTests.filter((t) => t.id.toLowerCase().includes(q) || (t.summary || "").toLowerCase().includes(q)).map((t) => t.id) : []
   );
   const queryIsTestSearch = q.length > 0 && matchingTestIds.size > 0;
+
+  const wrapper = document.createElement("div");
+  wrapper.className = "matrix-shell";
+
+  if (callbacks.serverQuery) {
+    const banner = document.createElement("div");
+    banner.className = "matrix-banner";
+    banner.innerHTML =
+      `<span>Showing server matches for <code>${escHtml(callbacks.serverQuery)}</code> (${pagination?.total_targets ?? rows.length} total)</span>` +
+      `<button type="button" class="btn btn-sm" id="clearSearchBtn">Clear search</button>`;
+    banner.querySelector("#clearSearchBtn").addEventListener("click", () => callbacks.onClearSearch?.());
+    wrapper.appendChild(banner);
+  }
+
+  if (queryIsTestSearch && matchingTestIds.size <= 3) {
+    const chipsBar = document.createElement("div");
+    chipsBar.className = "matrix-banner matrix-banner-chips";
+    const lbl = document.createElement("span");
+    lbl.textContent = "Inspect test progression over time:";
+    chipsBar.appendChild(lbl);
+    for (const tid of matchingTestIds) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm";
+      btn.textContent = `${tid} →`;
+      btn.addEventListener("click", () => callbacks.onOpenTestHistory?.(tid));
+      chipsBar.appendChild(btn);
+    }
+    wrapper.appendChild(chipsBar);
+  }
+
+  if (!rows.length || !devices.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.innerHTML = callbacks.serverQuery || !callbacks.includeMerged
+      ? `No matching test targets in this view.`
+      : `No test reports yet. Sign in to generate an agent token and submit results via <code>scripts/collect-report.py</code>.`;
+    wrapper.appendChild(empty);
+    container.innerHTML = "";
+    container.appendChild(wrapper);
+    return;
+  }
 
   const visibleRows = q && !queryIsTestSearch
     ? rows.filter((r) => matchesSearchRow(r, q))
@@ -68,7 +108,8 @@ export function renderMatrixTable(container, model, filters, callbacks) {
 
   const tbody = document.createElement("tbody");
 
-  for (const row of visibleRows) {
+  for (let ri = 0; ri < visibleRows.length; ri++) {
+    const row = visibleRows[ri];
     const tr = document.createElement("tr");
     tr.className = `row-${row.kind}`;
 
@@ -98,68 +139,48 @@ export function renderMatrixTable(container, model, filters, callbacks) {
       card.className = "device-card";
       if (cell.negCount > 0) card.classList.add("has-fail-delta");
       else if (cell.posCount > 0) card.classList.add("has-pass-delta");
-
-      card.addEventListener("click", () => {
-        callbacks.onSelectCell(row, dev, cell, null);
-      });
+      card.dataset.ri = String(ri);
+      card.dataset.dev = dev.slug;
 
       const dotGrid = document.createElement("div");
       dotGrid.className = "dot-grid";
 
+      const dotParts = [];
       for (const testMeta of orderedTests) {
         const t = cell.tests[testMeta.id];
         const delta = cell.deltas[testMeta.id] || "none";
-        const base = cell.baselines[testMeta.id] || null;
 
-        const dot = document.createElement("span");
-        dot.className = "dot";
-
+        let dotCls = "dot ";
         if (!t) {
-          dot.classList.add("dot-untested");
+          dotCls += "dot-untested";
         } else if (t.s === "ok") {
-          dot.classList.add("dot-ok");
+          dotCls += "dot-ok";
         } else if (t.s === "fail") {
-          dot.classList.add(delta === "halo-pass" ? "dot-fail-improved" : "dot-fail");
+          dotCls += delta === "halo-pass" ? "dot-fail-improved" : "dot-fail";
         } else if (t.s === "abort") {
-          dot.classList.add("dot-abort");
+          dotCls += "dot-abort";
         } else {
-          dot.classList.add("dot-skip");
+          dotCls += "dot-skip";
         }
 
-        if (delta === "halo-pass") dot.classList.add("halo-pass");
-        if (delta === "halo-fail") dot.classList.add("halo-fail");
+        if (delta === "halo-pass") dotCls += " halo-pass";
+        else if (delta === "halo-fail") dotCls += " halo-fail";
 
-        // Apply active filters
         const catMismatch = filters.category && filters.category !== "all" && testMeta.category !== filters.category;
         const changeMismatch = filters.changesOnly && delta === "none";
         const searchMismatch = queryIsTestSearch && !matchingTestIds.has(testMeta.id);
 
         if (catMismatch || changeMismatch || searchMismatch) {
-          dot.classList.add("dimmed");
+          dotCls += " dimmed";
         } else if (queryIsTestSearch && matchingTestIds.has(testMeta.id)) {
-          dot.classList.add("highlighted");
+          dotCls += " highlighted";
         }
 
-        dot.addEventListener("mouseenter", (ev) => {
-          callbacks.onDotHover(ev, { row, dev, testMeta, result: t, delta, baseline: base });
-        });
-        dot.addEventListener("mousemove", (ev) => {
-          callbacks.onDotMove(ev);
-        });
-        dot.addEventListener("mouseleave", () => {
-          callbacks.onDotLeave();
-        });
-        dot.addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          callbacks.onSelectCell(row, dev, cell, testMeta.id);
-        });
-
-        dotGrid.appendChild(dot);
+        dotParts.push(`<span class="${dotCls}" data-tid="${escHtml(testMeta.id)}"></span>`);
       }
-
+      dotGrid.innerHTML = dotParts.join("");
       card.appendChild(dotGrid);
 
-      // Compact footer strip
       const footer = document.createElement("div");
       footer.className = "card-footer";
       const countsHtml =
@@ -188,7 +209,86 @@ export function renderMatrixTable(container, model, filters, callbacks) {
     tbody.appendChild(tr);
   }
 
+  // Event delegation across all cards & dots (4 listeners total instead of 300+ per card)
+  let hoveredDot = null;
+  function lookupContext(target, requireDot) {
+    const dot = target.closest(".dot[data-tid]");
+    if (requireDot && !dot) return null;
+    const card = target.closest(".device-card[data-ri]");
+    if (!card) return null;
+    const row = visibleRows[Number(card.dataset.ri)];
+    const dev = devBySlug.get(card.dataset.dev);
+    if (!row || !dev) return null;
+    const cell = Object.hasOwn(row.cells, dev.slug) ? row.cells[dev.slug] : null;
+    if (!cell) return null;
+    if (!dot) return { row, dev, cell, testMeta: null, tid: null };
+    const tid = dot.dataset.tid;
+    const testMeta = testById.get(tid);
+    if (!testMeta) return null;
+    return {
+      dot,
+      row,
+      dev,
+      cell,
+      testMeta,
+      tid,
+      result: cell.tests[tid],
+      delta: cell.deltas[tid] || "none",
+      baseline: cell.baselines[tid] || null,
+    };
+  }
+
+  tbody.addEventListener("mouseover", (ev) => {
+    const ctx = lookupContext(ev.target, true);
+    if (!ctx) return;
+    hoveredDot = ctx.dot;
+    callbacks.onDotHover(ev, ctx);
+  });
+
+  tbody.addEventListener("mousemove", (ev) => {
+    if (hoveredDot) callbacks.onDotMove(ev);
+  });
+
+  tbody.addEventListener("mouseout", (ev) => {
+    if (!hoveredDot) return;
+    const related = ev.relatedTarget;
+    if (!related || (related !== hoveredDot && !hoveredDot.contains(related))) {
+      hoveredDot = null;
+      callbacks.onDotLeave();
+    }
+  });
+
+  tbody.addEventListener("click", (ev) => {
+    const ctx = lookupContext(ev.target, false);
+    if (!ctx) return;
+    callbacks.onSelectCell(ctx.row, ctx.dev, ctx.cell, ctx.tid);
+  });
+
   table.appendChild(tbody);
+  wrapper.appendChild(table);
+
+  // Pagination & window summary bar
+  if (pagination) {
+    const footerBar = document.createElement("div");
+    footerBar.className = "matrix-footer";
+    const loadedTargets = rows.filter((r) => r.target != null).length;
+    const totalTargets = pagination.total_targets ?? loadedTargets;
+    const infoSpan = document.createElement("span");
+    infoSpan.textContent = `Showing ${loadedTargets} of ${totalTargets} target(s)`;
+    footerBar.appendChild(infoSpan);
+
+    if (pagination.has_more) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "btn";
+      moreBtn.disabled = Boolean(callbacks.loadingMore);
+      moreBtn.textContent = callbacks.loadingMore ? "Loading older…" : `Load older (next ${pagination.limit})`;
+      moreBtn.addEventListener("click", () => callbacks.onLoadMore?.());
+      footerBar.appendChild(moreBtn);
+    }
+    wrapper.appendChild(footerBar);
+  }
+
   container.innerHTML = "";
-  container.appendChild(table);
+  container.appendChild(wrapper);
 }

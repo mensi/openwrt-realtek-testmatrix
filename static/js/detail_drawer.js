@@ -1,5 +1,30 @@
-import { deleteReport, fetchReportDetail, updateCherryPick } from "./api.js";
+import { deleteReport, fetchReportDetail, fetchTestHistory, updateCherryPick } from "./api.js";
+import { computeDelta } from "./matrix_engine.js";
 import { escHtml } from "./utils.js";
+
+function findHistoryBaseline(entries, olderBaselines, idx, deviceSlug) {
+  const entry = entries[idx];
+  const startIdx = entry.is_main_only ? idx + 1 : idx;
+  for (let j = startIdx; j < entries.length; j++) {
+    const cand = entries[j];
+    if (!cand.is_main_only) continue;
+    const res = cand.results?.[deviceSlug];
+    if (res) {
+      return {
+        test: res,
+        shortSha: cand.base_commit?.short_sha || (cand.base_commit?.sha || "").slice(0, 10),
+      };
+    }
+  }
+  const ob = olderBaselines?.[deviceSlug];
+  if (ob) {
+    return {
+      test: ob,
+      shortSha: ob.base_short_sha || (ob.base_sha || "").slice(0, 10),
+    };
+  }
+  return null;
+}
 
 export class DetailDrawer {
   constructor({ drawerEl, titleEl, bodyEl, closeBtn, backdropEl, onDataChanged }) {
@@ -9,6 +34,7 @@ export class DetailDrawer {
     this.onDataChanged = onDataChanged;
     this.currentUser = null;
     this.state = null;
+    this._histSeq = 0;
 
     closeBtn.addEventListener("click", () => this.close());
     backdropEl.addEventListener("click", () => this.close());
@@ -28,8 +54,7 @@ export class DetailDrawer {
     this.state = null;
   }
 
-  async open({ row, dev, cell, orderedTests, initialTestId }) {
-    // Pick a sensible initial test: clicked dot -> first changed test -> first failed test -> first tested
+  async open({ row, dev, cell, orderedTests, initialTestId, backToHistory = null }) {
     let selectedTestId = initialTestId;
     if (!selectedTestId) {
       const changed = orderedTests.find((t) => cell.deltas[t.id] && cell.deltas[t.id] !== "none");
@@ -39,26 +64,196 @@ export class DetailDrawer {
     }
 
     this.state = {
+      mode: "cell",
       row,
       dev,
       cell,
       orderedTests,
       selectedTestId,
       activeTab: "cases",
+      backToHistory,
+      historyState: {
+        includeCherrypicks: true,
+        includeMerged: true,
+        deviceOnly: false,
+        data: null,
+        loading: false,
+        loadingMore: false,
+        loadedForKey: "",
+      },
     };
 
     this.drawerEl.classList.remove("hidden");
     await this.render();
   }
 
+  async openTestHistory({ testId, orderedTests, activeDeviceSlug = null, includeMerged = true }) {
+    const tid = testId || orderedTests[0]?.id;
+    if (!tid) return;
+    this.state = {
+      mode: "history",
+      orderedTests,
+      selectedTestId: tid,
+      activeDeviceSlug,
+      historyState: {
+        includeCherrypicks: true,
+        includeMerged,
+        deviceOnly: false,
+        data: null,
+        loading: false,
+        loadingMore: false,
+        loadedForKey: "",
+      },
+    };
+    this.drawerEl.classList.remove("hidden");
+    await this.render();
+  }
+
+  async _openReportFromHistory(entry, dev, result, baseInfo = null) {
+    const prevHistorySnapshot = this.state?.mode === "history"
+      ? {
+          testId: this.state.selectedTestId,
+          orderedTests: this.state.orderedTests,
+          activeDeviceSlug: this.state.activeDeviceSlug,
+          includeMerged: this.state.historyState.includeMerged,
+        }
+      : null;
+
+    const tid = this.state.selectedTestId;
+    const row = {
+      kind: entry.is_main_only ? "main" : "cherrypick",
+      target: { target_key: entry.target_key, base_sha: entry.base_commit.sha, is_main_only: entry.is_main_only },
+      baseCommit: entry.base_commit,
+      cherryPicks: entry.cherry_picks || [],
+    };
+    const baselines = Object.create(null);
+    if (baseInfo?.reportId) {
+      baselines[tid] = baseInfo;
+    }
+    const cell = {
+      tests: {
+        [tid]: {
+          ...result,
+          source_report_id: result.report_id,
+        },
+      },
+      deltas: Object.create(null),
+      baselines,
+      reports: [
+        {
+          id: result.report_id,
+          submitter_login: result.submitter_login,
+          finished_at: result.finished_at,
+          pass_tests: result.p || 0,
+          fail_tests: result.f || 0,
+          skip_tests: result.k || 0,
+          is_partial: true,
+        },
+      ],
+      counts: { ok: result.s === "ok" ? 1 : 0, fail: result.s === "fail" ? 1 : 0, skip: result.s === "skip" ? 1 : 0, abort: result.s === "abort" ? 1 : 0 },
+    };
+
+    await this.open({
+      row,
+      dev,
+      cell,
+      orderedTests: this.state.orderedTests,
+      initialTestId: tid,
+      backToHistory: prevHistorySnapshot,
+    });
+  }
+
+  async _ensureHistoryLoaded(forceReset = false) {
+    const st = this.state;
+    if (!st || !st.selectedTestId) return;
+    const hs = st.historyState;
+    const activeDev = st.mode === "cell" ? st.dev.slug : st.activeDeviceSlug;
+    const devParam = hs.deviceOnly && activeDev ? activeDev : "";
+    const reqKey = `${st.selectedTestId}|${hs.includeCherrypicks}|${hs.includeMerged}|${devParam}`;
+
+    if (!forceReset && hs.loadedForKey === reqKey && hs.data) {
+      return;
+    }
+
+    const seq = ++this._histSeq;
+    hs.loading = true;
+    hs.loadedForKey = reqKey;
+    try {
+      const data = await fetchTestHistory(st.selectedTestId, {
+        device: devParam,
+        includeCherrypicks: hs.includeCherrypicks,
+        includeMerged: hs.includeMerged,
+        limit: 50,
+      });
+      if (seq !== this._histSeq || this.state !== st) return;
+      hs.data = data;
+    } finally {
+      if (seq === this._histSeq && this.state === st) {
+        hs.loading = false;
+      }
+    }
+  }
+
+  async _loadOlderHistory() {
+    const st = this.state;
+    const hs = st?.historyState;
+    const nextCursor = hs?.data?.pagination?.next_cursor;
+    if (!st || !hs || !nextCursor || hs.loadingMore) return;
+
+    hs.loadingMore = true;
+    this._renderHistoryBlock();
+    const activeDev = st.mode === "cell" ? st.dev.slug : st.activeDeviceSlug;
+    const devParam = hs.deviceOnly && activeDev ? activeDev : "";
+    const seq = ++this._histSeq;
+    try {
+      const more = await fetchTestHistory(st.selectedTestId, {
+        device: devParam,
+        includeCherrypicks: hs.includeCherrypicks,
+        includeMerged: hs.includeMerged,
+        limit: 50,
+        cursor: nextCursor,
+      });
+      if (seq !== this._histSeq || this.state !== st) return;
+      const seen = new Set(hs.data.entries.map((e) => e.target_key));
+      for (const entry of more.entries || []) {
+        if (!seen.has(entry.target_key)) {
+          hs.data.entries.push(entry);
+          seen.add(entry.target_key);
+        }
+      }
+      hs.data.older_baselines = more.older_baselines || {};
+      hs.data.pagination = more.pagination;
+    } finally {
+      if (seq === this._histSeq && this.state === st) {
+        hs.loadingMore = false;
+        this._renderHistoryBlock();
+      }
+    }
+  }
+
   async render() {
-    const { row, dev, cell, orderedTests, selectedTestId, activeTab } = this.state;
+    if (!this.state) return;
+    if (this.state.mode === "history") {
+      await this._renderStandaloneHistory();
+      return;
+    }
+
+    const { row, dev, cell, orderedTests, selectedTestId, activeTab, backToHistory } = this.state;
     const baseShort = row.baseCommit.short_sha || row.baseCommit.sha.slice(0, 10);
     const canEdit = Boolean(this.currentUser && (this.currentUser.is_approved || this.currentUser.is_admin));
 
     this.titleEl.innerHTML =
+      `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">` +
+      (backToHistory ? `<button type="button" class="btn btn-sm" id="backToHistoryBtn">← Back to History</button>` : "") +
       `<div style="font-size:14px;font-weight:700">${escHtml(dev.display_name)} <span class="dev-chip">(${escHtml(dev.soc_model || dev.soc_family)})</span></div>` +
+      `</div>` +
       `<div style="font-size:12px;color:var(--text-muted);margin-top:3px">Base <code>${escHtml(baseShort)}</code> — ${escHtml(row.baseCommit.subject)}</div>`;
+
+    if (backToHistory) {
+      this.titleEl.querySelector("#backToHistoryBtn")?.addEventListener("click", () => {
+        this.openTestHistory(backToHistory);
+      });
+    }
 
     const body = this.bodyEl;
     body.innerHTML = "";
@@ -124,7 +319,6 @@ export class DetailDrawer {
     const listEl = document.createElement("div");
     listEl.className = "test-list";
 
-    // Sort tests: changed first, then failed/abort, then ok, then skip, then untested
     const rank = (tid) => {
       const d = cell.deltas[tid];
       if (d === "halo-fail") return 0;
@@ -180,6 +374,7 @@ export class DetailDrawer {
       ["dmesg", "Kernel (.dmesg)"],
       ["left", "Leftover (.left)"],
       ["runs", `Submissions (${cell.reports.length})`],
+      ["history", "History"],
     ]) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -194,15 +389,24 @@ export class DetailDrawer {
     detailPane.appendChild(tabs);
 
     const tabContent = document.createElement("div");
+    tabContent.id = "drawerHistoryMount";
     detailPane.appendChild(tabContent);
 
     split.appendChild(listEl);
     split.appendChild(detailPane);
     body.appendChild(split);
 
-    // Populate active tab
     if (activeTab === "runs") {
       this._renderSubmissions(tabContent, cell);
+      return;
+    }
+
+    if (activeTab === "history") {
+      this._renderHistoryBlock(tabContent);
+      await this._ensureHistoryLoaded();
+      if (this.state && this.state.mode === "cell" && this.state.activeTab === "history") {
+        this._renderHistoryBlock(tabContent);
+      }
       return;
     }
 
@@ -219,7 +423,7 @@ export class DetailDrawer {
       baseInfo ? fetchReportDetail(baseInfo.reportId) : Promise.resolve(null),
     ]);
 
-    if (!this.state || this.state.selectedTestId !== selectedTestId || this.state.activeTab !== activeTab) {
+    if (!this.state || this.state.mode !== "cell" || this.state.selectedTestId !== selectedTestId || this.state.activeTab !== activeTab) {
       return;
     }
 
@@ -248,6 +452,209 @@ export class DetailDrawer {
         ? `<pre class="log-pre">${escHtml(txt)}</pre>`
         : `<div style="color:var(--text-muted)">No leftover state recorded.</div>`;
     }
+  }
+
+  async _renderStandaloneHistory() {
+    const st = this.state;
+    const meta = st.orderedTests.find((t) => t.id === st.selectedTestId);
+    const optionsHtml = st.orderedTests
+      .map(
+        (t) =>
+          `<option value="${escHtml(t.id)}"${t.id === st.selectedTestId ? " selected" : ""}>${escHtml(t.id)} (${escHtml(t.category)})</option>`
+      )
+      .join("");
+
+    this.titleEl.innerHTML =
+      `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">` +
+      `<span style="font-size:14px;font-weight:700">Test Progression:</span>` +
+      `<select id="drawerTestSwitch" class="toolbar-select" style="max-width:280px">${optionsHtml}</select>` +
+      `</div>` +
+      `<div style="font-size:12px;color:var(--text-muted);margin-top:4px">${escHtml(meta?.summary || st.selectedTestId)}</div>`;
+
+    this.titleEl.querySelector("#drawerTestSwitch")?.addEventListener("change", async (ev) => {
+      st.selectedTestId = ev.target.value;
+      st.historyState.data = null;
+      await this.render();
+    });
+
+    this.bodyEl.innerHTML = `<div id="drawerHistoryMount"></div>`;
+    const mount = this.bodyEl.querySelector("#drawerHistoryMount");
+    this._renderHistoryBlock(mount);
+    await this._ensureHistoryLoaded();
+    if (this.state === st && st.mode === "history") {
+      this._renderHistoryBlock(mount);
+    }
+  }
+
+  _renderHistoryBlock(mountEl) {
+    const container = mountEl || this.bodyEl.querySelector("#drawerHistoryMount");
+    const st = this.state;
+    if (!container || !st) return;
+
+    const hs = st.historyState;
+    const activeDev = st.mode === "cell" ? st.dev.slug : st.activeDeviceSlug;
+
+    const controlsHtml =
+      `<div class="history-controls">` +
+      `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">` +
+      `<label class="toggle"><input type="checkbox" id="histIncludeCp" ${hs.includeCherrypicks ? "checked" : ""} /><span>Include cherry-picks</span></label>` +
+      `<label class="toggle"><input type="checkbox" id="histHideMerged" ${!hs.includeMerged ? "checked" : ""} /><span>Hide merged PRs</span></label>` +
+      (activeDev
+        ? `<label class="toggle"><input type="checkbox" id="histDeviceOnly" ${hs.deviceOnly ? "checked" : ""} /><span>Active device only (<code>${escHtml(activeDev)}</code>)</span></label>`
+        : "") +
+      `</div>` +
+      (hs.data ? `<span style="font-size:11.5px;color:var(--text-muted)">${hs.data.entries.length} commit/PR run(s)</span>` : "") +
+      `</div>`;
+
+    if (hs.loading && !hs.data) {
+      container.innerHTML = controlsHtml + `<div style="color:var(--text-muted);padding:16px 0">Loading history for <code>${escHtml(st.selectedTestId)}</code>…</div>`;
+      this._wireHistoryControls(container);
+      return;
+    }
+
+    const data = hs.data;
+    if (!data || !data.entries || data.entries.length === 0) {
+      container.innerHTML = controlsHtml + `<div style="color:var(--text-muted);padding:16px 0">No recorded runs for <code>${escHtml(st.selectedTestId)}</code> with the current filters.</div>`;
+      this._wireHistoryControls(container);
+      return;
+    }
+
+    const devicesToShow = hs.deviceOnly && activeDev
+      ? data.devices.filter((d) => d.slug === activeDev)
+      : data.devices;
+
+    const devHeaders = devicesToShow
+      .map(
+        (d) =>
+          `<th class="${d.slug === activeDev ? "hist-col-active" : ""}" title="${escHtml(d.display_name)}">` +
+          `<div>${escHtml(d.display_name)}</div>` +
+          `<div class="dev-chip">${escHtml(d.soc_model || d.soc_family)}</div>` +
+          `</th>`
+      )
+      .join("");
+
+    const rowsHtml = data.entries
+      .map((entry, idx) => {
+        const mc = entry.base_commit;
+        const shortSha = mc.short_sha || mc.sha.slice(0, 10);
+        let targetHtml = "";
+        if (entry.is_main_only) {
+          targetHtml =
+            `<div class="commit-line">` +
+            `<a class="commit-sha" href="https://github.com/openwrt/openwrt/commit/${escHtml(mc.sha)}" target="_blank" rel="noopener">${escHtml(shortSha)}</a>` +
+            `<span style="font-weight:500">${escHtml(mc.subject)}</span>` +
+            `</div>` +
+            `<div class="commit-submeta"><span>${escHtml((mc.committed_at || "").slice(0, 10))}</span></div>`;
+        } else {
+          const cpBadges = (entry.cherry_picks || [])
+            .map(
+              (cp) =>
+                `<div>` +
+                `<span style="color:var(--blue);font-weight:600">${escHtml(cp.subject)}</span> ` +
+                (cp.pr_number ? `<a class="badge badge-pr" href="https://github.com/openwrt/openwrt/pull/${cp.pr_number}" target="_blank" rel="noopener">#${cp.pr_number}</a> ` : "") +
+                (cp.merged_in_sha ? `<span class="badge badge-merged">merged</span>` : "") +
+                `</div>`
+            )
+            .join("");
+          targetHtml =
+            cpBadges +
+            `<div class="commit-submeta"><span>cherry-pick on <code>${escHtml(shortSha)}</code></span></div>`;
+        }
+
+        const devCells = devicesToShow
+          .map((d) => {
+            const res = entry.results?.[d.slug];
+            const activeCls = d.slug === activeDev ? "hist-col-active" : "";
+            if (!res) {
+              return `<td class="${activeCls}" style="color:var(--text-faint)">—</td>`;
+            }
+            const base = findHistoryBaseline(data.entries, data.older_baselines, idx, d.slug);
+            const delta = base ? computeDelta(res, base.test) : "none";
+            const dotCls =
+              res.s === "ok"
+                ? "dot-ok"
+                : res.s === "fail"
+                  ? (delta === "halo-pass" ? "dot-fail-improved" : "dot-fail")
+                  : res.s === "abort"
+                    ? "dot-abort"
+                    : "dot-skip";
+            const btnDeltaCls = delta === "halo-pass" ? "hist-improved" : delta === "halo-fail" ? "hist-regressed" : "";
+            const total = (res.p || 0) + (res.f || 0);
+            const baseTitle = base ? `vs ${base.shortSha}: ${base.test.p}/${(base.test.p || 0) + (base.test.f || 0)} ${base.test.s}` : res.raw_result || res.s;
+            return (
+              `<td class="${activeCls}">` +
+              `<button type="button" class="hist-cell-btn ${btnDeltaCls}" data-ei="${idx}" data-dev="${escHtml(d.slug)}" title="${escHtml(baseTitle)}">` +
+              `<i class="dot ${dotCls}"></i>` +
+              `<span>${res.p}/${total}${res.k ? `+${res.k}s` : ""}</span>` +
+              `</button>` +
+              `</td>`
+            );
+          })
+          .join("");
+
+        return `<tr><td>${targetHtml}</td>${devCells}</tr>`;
+      })
+      .join("");
+
+    const footerHtml = data.pagination?.has_more
+      ? `<div class="history-footer"><button type="button" class="btn" id="histLoadOlderBtn" ${hs.loadingMore ? "disabled" : ""}>${hs.loadingMore ? "Loading…" : "Load older history"}</button></div>`
+      : "";
+
+    container.innerHTML =
+      controlsHtml +
+      `<table class="history-table"><thead><tr><th>Commit / Cherry-pick</th>${devHeaders}</tr></thead><tbody>${rowsHtml}</tbody></table>` +
+      footerHtml;
+
+    this._wireHistoryControls(container);
+
+    container.querySelector("tbody")?.addEventListener("click", (ev) => {
+      const btn = ev.target.closest(".hist-cell-btn[data-ei]");
+      if (!btn) return;
+      const ei = Number(btn.dataset.ei);
+      const devSlug = btn.dataset.dev;
+      const entry = data.entries[ei];
+      const dev = data.devices.find((d) => d.slug === devSlug);
+      const res = entry?.results?.[devSlug];
+      if (entry && dev && res) {
+        const hb = findHistoryBaseline(data.entries, data.older_baselines, ei, devSlug);
+        const baseInfo = hb?.test?.report_id
+          ? { test: hb.test, baseShortSha: hb.shortSha, reportId: hb.test.report_id }
+          : null;
+        this._openReportFromHistory(entry, dev, res, baseInfo);
+      }
+    });
+
+    container.querySelector("#histLoadOlderBtn")?.addEventListener("click", () => {
+      this._loadOlderHistory();
+    });
+  }
+
+  _wireHistoryControls(container) {
+    const st = this.state;
+    if (!st) return;
+    const hs = st.historyState;
+
+    const reload = async () => {
+      hs.data = null;
+      this._renderHistoryBlock(container);
+      await this._ensureHistoryLoaded(true);
+      if (this.state === st) {
+        this._renderHistoryBlock(container);
+      }
+    };
+
+    container.querySelector("#histIncludeCp")?.addEventListener("change", (ev) => {
+      hs.includeCherrypicks = ev.target.checked;
+      reload();
+    });
+    container.querySelector("#histHideMerged")?.addEventListener("change", (ev) => {
+      hs.includeMerged = !ev.target.checked;
+      reload();
+    });
+    container.querySelector("#histDeviceOnly")?.addEventListener("change", (ev) => {
+      hs.deviceOnly = ev.target.checked;
+      reload();
+    });
   }
 
   _renderCases(container, curTest, baseTest, baseInfo) {

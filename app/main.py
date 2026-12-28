@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -173,6 +174,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = cfg
     app.state.git_mirror = git_mirror
 
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(SecurityAndLimitMiddleware, settings=cfg)
 
     app.include_router(api_auth.router)

@@ -29,8 +29,21 @@
   </header>
 
   <section class="toolbar">
-    <div class="toolbar-group" id="categoryFilters" aria-label="Filter by test category"></div>
+    <div class="toolbar-group">
+      <div class="view-switcher" role="tablist" aria-label="Matrix orientation">
+        <button type="button" class="view-tab active" data-view="commits" role="tab" aria-selected="true">By Commit</button>
+        <button type="button" class="view-tab" data-view="tests" role="tab" aria-selected="false">By Test</button>
+      </div>
+      <div class="toolbar-group" id="categoryFilters" aria-label="Filter by test category"></div>
+    </div>
     <div class="toolbar-group toolbar-controls">
+      <select id="testHistorySelect" class="toolbar-select" aria-label="Inspect progression of a test over time">
+        <option value="">Test History…</option>
+      </select>
+      <label class="toggle" id="hideMergedLabel">
+        <input type="checkbox" id="hideMergedToggle" />
+        <span>Hide merged PRs</span>
+      </label>
       <label class="toggle">
         <input type="checkbox" id="changesOnlyToggle" />
         <span>Highlight changes only</span>

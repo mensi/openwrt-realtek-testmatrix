@@ -43,6 +43,8 @@ class GitMirror:
         self.settings = settings
         self.repo_dir: Path = settings.openwrt_mirror_dir
         self._main_ref = "refs/heads/main"
+        self._last_indexed_key: tuple[str, int] | None = None
+        self._last_merge_scan_key: tuple[str, int, str | None, frozenset[str]] | None = None
 
     def _run_git(self, args: list[str], *, check: bool = True, timeout: int = 120) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -139,6 +141,11 @@ class GitMirror:
         if not self.repo_dir.exists():
             return 0
         ref = self._detect_main_ref()
+        head_proc = self._run_git(["rev-parse", "--verify", f"{ref}^{{commit}}"], check=False)
+        head_sha = head_proc.stdout.strip().lower() if head_proc.returncode == 0 else ""
+        if head_sha and self._last_indexed_key == (head_sha, limit):
+            return 0
+
         total_height = self._main_height()
         if total_height <= 0:
             return 0
@@ -174,6 +181,29 @@ class GitMirror:
                 """,
                 rows,
             )
+            conn.execute(
+                """
+                UPDATE targets
+                SET base_main_position = COALESCE(
+                        (SELECT COALESCE(gc.main_position, -1) FROM git_commits gc WHERE gc.sha = targets.base_sha),
+                        -1
+                    ),
+                    base_committed_at = COALESCE(
+                        (SELECT gc.committed_at FROM git_commits gc WHERE gc.sha = targets.base_sha),
+                        ''
+                    )
+                WHERE EXISTS (
+                    SELECT 1 FROM git_commits gc
+                    WHERE gc.sha = targets.base_sha
+                      AND (
+                          targets.base_main_position != COALESCE(gc.main_position, -1)
+                          OR targets.base_committed_at != COALESCE(gc.committed_at, '')
+                      )
+                )
+                """
+            )
+        if head_sha:
+            self._last_indexed_key = (head_sha, limit)
         return len(rows)
 
     def resolve_commit(self, sha_or_prefix: str, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
@@ -248,22 +278,46 @@ class GitMirror:
         """
         if conn is not None:
             conn.execute(sql, info)
+            conn.execute(
+                """
+                UPDATE targets
+                SET base_main_position = COALESCE(?, base_main_position),
+                    base_committed_at = CASE WHEN ? != '' THEN ? ELSE base_committed_at END
+                WHERE base_sha = ?
+                """,
+                (info["main_position"], info["committed_at"], info["committed_at"], info["sha"]),
+            )
         else:
             with get_conn(self.settings.db_path) as c:
                 c.execute(sql, info)
+                c.execute(
+                    """
+                    UPDATE targets
+                    SET base_main_position = COALESCE(?, base_main_position),
+                        base_committed_at = CASE WHEN ? != '' THEN ? ELSE base_committed_at END
+                    WHERE base_sha = ?
+                    """,
+                    (info["main_position"], info["committed_at"], info["committed_at"], info["sha"]),
+                )
 
     def detect_merged_cherry_picks(self, scan_depth: int = 400, pathspec: str | None = "target/linux/realtek") -> int:
         if not self.repo_dir.exists():
             return 0
         with get_conn(self.settings.db_path) as conn:
-            pending = {
+            pending = frozenset(
                 row["patch_id"]
                 for row in conn.execute("SELECT patch_id FROM cherry_picks WHERE merged_in_sha IS NULL")
-            }
+            )
         if not pending:
             return 0
 
         ref = self._detect_main_ref()
+        head_proc = self._run_git(["rev-parse", "--verify", f"{ref}^{{commit}}"], check=False)
+        head_sha = head_proc.stdout.strip().lower() if head_proc.returncode == 0 else ""
+        scan_key = (head_sha, scan_depth, pathspec, pending)
+        if head_sha and self._last_merge_scan_key == scan_key:
+            return 0
+
         log_cmd = ["git", *GIT_LOW_MEM_ARGS, "-C", str(self.repo_dir), "log", f"-n{scan_depth}", "-p", ref]
         if pathspec:
             log_cmd.extend(["--", pathspec])
@@ -302,8 +356,13 @@ class GitMirror:
                 matched.append((parts[1], parts[0]))
 
         if not matched:
+            if head_sha:
+                self._last_merge_scan_key = scan_key
             return 0
 
+        from app.storage import refresh_target_merged_flags
+
+        matched_pids = [pid for _, pid in matched]
         with get_conn(self.settings.db_path) as conn:
             for main_sha, patch_id in matched:
                 self.resolve_commit(main_sha, conn=conn)
@@ -311,6 +370,19 @@ class GitMirror:
                     "UPDATE cherry_picks SET merged_in_sha = ? WHERE patch_id = ?",
                     (main_sha, patch_id),
                 )
+            placeholders = ",".join("?" for _ in matched_pids)
+            affected_targets = [
+                row["target_key"]
+                for row in conn.execute(
+                    f"SELECT DISTINCT target_key FROM target_cherry_picks WHERE patch_id IN ({placeholders})",
+                    matched_pids,
+                ).fetchall()
+            ]
+            if affected_targets:
+                refresh_target_merged_flags(conn, affected_targets)
+        if head_sha:
+            remaining = pending - set(matched_pids)
+            self._last_merge_scan_key = (head_sha, scan_depth, pathspec, remaining)
         return len(matched)
 
     def sync_all(self) -> None:

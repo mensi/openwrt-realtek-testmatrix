@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +100,32 @@ def format_patch_mbox(
     )
     body = text if text.endswith("\n") else text + "\n"
     return header + body
+
+
+def refresh_target_merged_flags(conn: sqlite3.Connection, target_keys: list[str] | None = None) -> None:
+    """Recompute denormalized targets.all_merged flag for cherry-pick stack targets."""
+    sql = """
+        UPDATE targets
+        SET all_merged = CASE
+            WHEN is_main_only = 1 THEN 0
+            WHEN EXISTS (SELECT 1 FROM target_cherry_picks tcp WHERE tcp.target_key = targets.target_key)
+             AND NOT EXISTS (
+                 SELECT 1
+                 FROM target_cherry_picks tcp
+                 JOIN cherry_picks cp ON cp.patch_id = tcp.patch_id
+                 WHERE tcp.target_key = targets.target_key
+                   AND cp.merged_in_sha IS NULL
+             ) THEN 1
+            ELSE 0
+        END
+    """
+    if target_keys is not None:
+        if not target_keys:
+            return
+        placeholders = ",".join("?" for _ in target_keys)
+        conn.execute(f"{sql} WHERE target_key IN ({placeholders})", target_keys)
+    else:
+        conn.execute(f"{sql} WHERE is_main_only = 0")
 
 
 def ingest_report(
@@ -266,14 +293,35 @@ def ingest_report(
             )
 
         # Upsert target
+        base_main_pos = commit_info["main_position"] if commit_info.get("main_position") is not None else -1
+        base_committed_at = commit_info.get("committed_at") or ""
         conn.execute(
             """
-            INSERT INTO targets (target_key, base_sha, is_main_only, created_at, latest_activity_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO targets (
+                target_key, base_sha, is_main_only, created_at, latest_activity_at,
+                base_main_position, base_committed_at, all_merged
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0)
             ON CONFLICT(target_key) DO UPDATE SET
-                latest_activity_at = MAX(targets.latest_activity_at, excluded.latest_activity_at)
+                latest_activity_at = MAX(targets.latest_activity_at, excluded.latest_activity_at),
+                base_main_position = CASE
+                    WHEN excluded.base_main_position >= 0 THEN excluded.base_main_position
+                    ELSE targets.base_main_position
+                END,
+                base_committed_at = CASE
+                    WHEN excluded.base_committed_at != '' THEN excluded.base_committed_at
+                    ELSE targets.base_committed_at
+                END
             """,
-            (target_key, base_sha, 1 if not normalized_cps else 0, now, max(now, finished_at)),
+            (
+                target_key,
+                base_sha,
+                1 if not normalized_cps else 0,
+                now,
+                max(now, finished_at),
+                base_main_pos,
+                base_committed_at,
+            ),
         )
 
         for seq, cp in enumerate(normalized_cps):
@@ -284,6 +332,8 @@ def ingest_report(
                 """,
                 (target_key, seq, cp["patch_id"]),
             )
+        if normalized_cps:
+            refresh_target_merged_flags(conn, [target_key])
 
         # Insert report
         conn.execute(

@@ -23,9 +23,35 @@ async function requestJSON(url, opts = {}) {
   return resp.json();
 }
 
-export async function fetchMatrix() {
-  reportCache.clear();
-  return requestJSON("/api/matrix");
+export async function fetchMatrix({ limit = 20, cursor = null, includeMerged = true, q = "" } = {}) {
+  if (!cursor) {
+    reportCache.clear();
+  }
+  const params = new URLSearchParams();
+  params.set("limit", String(limit));
+  params.set("include_merged", includeMerged ? "true" : "false");
+  if (cursor) params.set("cursor", cursor);
+  if (q && q.trim()) params.set("q", q.trim());
+  return requestJSON(`/api/matrix?${params.toString()}`);
+}
+
+export async function fetchTestHistory(
+  testId,
+  { device = "", includeCherrypicks = true, includeMerged = true, limit = 50, cursor = null } = {}
+) {
+  const params = new URLSearchParams();
+  params.set("include_cherrypicks", includeCherrypicks ? "true" : "false");
+  params.set("include_merged", includeMerged ? "true" : "false");
+  params.set("limit", String(limit));
+  if (device) params.set("device", device);
+  if (cursor) params.set("cursor", cursor);
+  return requestJSON(`/api/tests/${encodeURIComponent(testId)}/history?${params.toString()}`);
+}
+
+export async function fetchOverview({ includeCherrypicks = true } = {}) {
+  const params = new URLSearchParams();
+  params.set("include_cherrypicks", includeCherrypicks ? "true" : "false");
+  return requestJSON(`/api/overview?${params.toString()}`);
 }
 
 export async function fetchReportDetail(reportId) {
