@@ -356,3 +356,52 @@ def test_deployment_improvements(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         ).stdout.strip()
         assert val == expected
 
+
+def test_versioned_static_asset_caching(tmp_path: Path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        openwrt_reference_repo=None,
+        git_sync_interval_s=0,
+    )
+    app = create_app(settings)
+    v = app.state.asset_version
+    assert len(v) == 12
+    int(v, 16)
+
+    with TestClient(app) as client:
+        r_idx = client.get("/")
+        assert r_idx.status_code == 200
+        assert r_idx.headers.get("cache-control") == "no-cache"
+        assert r_idx.headers.get("etag") == f'"{v}"'
+        assert f"/static/v/{v}/styles.css" in r_idx.text
+        assert f"/static/v/{v}/js/app.js" in r_idx.text
+        assert '"/static/styles.css"' not in r_idx.text
+        assert '"/static/js/app.js"' not in r_idx.text
+
+        for inm in (f'"{v}"', f'W/"{v}"'):
+            r_304 = client.get("/", headers={"If-None-Match": inm})
+            assert r_304.status_code == 304
+            assert r_304.headers.get("cache-control") == "no-cache"
+            assert r_304.content == b""
+
+        r_head = client.head("/")
+        assert r_head.status_code == 200
+        assert r_head.headers.get("cache-control") == "no-cache"
+        assert r_head.headers.get("etag") == f'"{v}"'
+
+        for path in (
+            f"/static/v/{v}/styles.css",
+            f"/static/v/{v}/js/app.js",
+            f"/static/v/{v}/js/test_grid.js",
+        ):
+            r_v = client.get(path)
+            assert r_v.status_code == 200
+            assert r_v.headers.get("cache-control") == "public, max-age=31536000, immutable"
+
+        r_unver = client.get("/static/styles.css")
+        assert r_unver.status_code == 200
+        assert r_unver.headers.get("cache-control") == "no-cache"
+
+        r_bad = client.get("/static/v/000000000000/styles.css")
+        assert r_bad.status_code == 404
+

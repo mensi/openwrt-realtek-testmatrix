@@ -1,15 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.config import BASE_DIR, Settings
@@ -142,6 +142,47 @@ class SecurityAndLimitMiddleware:
             await self._send_json_error(send, 413, f"Request body exceeds limit of {max_bytes} bytes")
 
 
+class _CachedStaticFiles(StaticFiles):
+    """StaticFiles wrapper that applies a fixed Cache-Control policy on 200/304 responses."""
+
+    def __init__(self, *args, cache_control: str, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._cache_control = cache_control
+
+    async def get_response(self, path: str, scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = self._cache_control
+        return response
+
+
+def _compute_static_version(static_dir: Path) -> str:
+    """Return a short deterministic content hash across all files under static_dir."""
+    h = hashlib.sha256()
+    for p in sorted(p for p in static_dir.rglob("*") if p.is_file()):
+        h.update(p.relative_to(static_dir).as_posix().encode("utf-8"))
+        h.update(b"\0")
+        h.update(p.read_bytes())
+        h.update(b"\0")
+    return h.hexdigest()[:12]
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Return True when If-None-Match matches '*' or contains a matching strong/weak ETag."""
+    if not if_none_match:
+        return False
+    stripped = if_none_match.strip()
+    if stripped == "*":
+        return True
+    for part in stripped.split(","):
+        token = part.strip()
+        if token.startswith("W/"):
+            token = token[2:].strip()
+        if token == etag:
+            return True
+    return False
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings()
     init_db(cfg.db_path)
@@ -193,11 +234,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     static_dir: Path = BASE_DIR / "static"
     if static_dir.is_dir():
-        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+        asset_version = _compute_static_version(static_dir)
+        app.state.asset_version = asset_version
+        version_prefix = f"/static/v/{asset_version}"
 
-        @app.get("/", include_in_schema=False)
-        def serve_index():
-            return FileResponse(static_dir / "index.html")
+        # Mount versioned immutable prefix BEFORE /static so /static/v/<hash>/... resolves here.
+        app.mount(
+            version_prefix,
+            _CachedStaticFiles(
+                directory=str(static_dir),
+                cache_control="public, max-age=31536000, immutable",
+            ),
+            name="static_versioned",
+        )
+        app.mount(
+            "/static",
+            _CachedStaticFiles(directory=str(static_dir), cache_control="no-cache"),
+            name="static",
+        )
+
+        index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+        index_html = index_html.replace('"/static/styles.css"', f'"{version_prefix}/styles.css"')
+        index_html = index_html.replace('"/static/js/app.js"', f'"{version_prefix}/js/app.js"')
+        index_bytes = index_html.encode("utf-8")
+        index_etag = f'"{asset_version}"'
+
+        @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+        def serve_index(request: Request) -> Response:
+            headers = {"Cache-Control": "no-cache", "ETag": index_etag}
+            if _etag_matches(request.headers.get("if-none-match"), index_etag):
+                return Response(status_code=304, headers=headers)
+            if request.method == "HEAD":
+                return Response(
+                    status_code=200,
+                    media_type="text/html; charset=utf-8",
+                    headers={**headers, "Content-Length": str(len(index_bytes))},
+                )
+            return Response(
+                content=index_bytes,
+                media_type="text/html; charset=utf-8",
+                headers=headers,
+            )
 
     return app
 
