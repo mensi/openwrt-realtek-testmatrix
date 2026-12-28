@@ -16,6 +16,7 @@ from app.config import BASE_DIR, Settings
 from app.db import get_conn, init_db
 from app.git_sync import GitMirror
 from app.routers import api_auth, api_matrix, api_reports, api_targets
+from app.storage import backfill_report_test_cases
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +187,7 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings()
     init_db(cfg.db_path)
+    backfill_report_test_cases(cfg)
     git_mirror = GitMirror(cfg)
 
     @asynccontextmanager

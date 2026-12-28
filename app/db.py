@@ -125,6 +125,13 @@ CREATE TABLE IF NOT EXISTS report_tests (
     duration_s INTEGER,
     PRIMARY KEY (report_id, test_id)
 );
+
+CREATE TABLE IF NOT EXISTS report_test_cases (
+    report_id TEXT NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    test_id TEXT NOT NULL,
+    cases_json TEXT NOT NULL,
+    PRIMARY KEY (report_id, test_id)
+);
 """
 
 INDEX_SQL = """

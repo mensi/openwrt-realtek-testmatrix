@@ -87,7 +87,14 @@ function showDotTooltip(ev, { dev, testMeta, result, delta, baseline }) {
       const bTotal = (bt.p || 0) + (bt.f || 0);
       const cls = delta === "halo-pass" ? "tt-delta-pos" : delta === "halo-fail" ? "tt-delta-neg" : "tt-sub";
       const label = delta === "halo-pass" ? "▲ Improved vs " : delta === "halo-fail" ? "▼ Regressed vs " : "Baseline ";
-      html += `<div class="${cls}">${label}${escHtml(baseline.baseShortSha)}: ${bt.p}/${bTotal} ${escHtml(bt.s)}</div>`;
+      const cd = result.cd && (!result.cd.b || !baseline.reportId || result.cd.b === baseline.reportId) ? result.cd : null;
+      let extra = "";
+      if (cd) {
+        if (delta === "halo-fail" && cd.r > 0) extra = ` (${cd.r} regressed)`;
+        else if (delta === "halo-pass" && cd.i > 0) extra = ` (${cd.i} fixed)`;
+        else if (delta === "none" && cd.nf > 0) extra = ` (+${cd.nf} new failing case${cd.nf === 1 ? "" : "s"})`;
+      }
+      html += `<div class="${cls}">${label}${escHtml(baseline.baseShortSha)}: ${bt.p}/${bTotal} ${escHtml(bt.s)}${escHtml(extra)}</div>`;
     }
   }
   tooltipEl.innerHTML = html;
@@ -215,6 +222,7 @@ function openOverviewCell({ testId, dev, kind }) {
         kw: baselineSource.kw,
         lf: baselineSource.lf,
         d: baselineSource.d,
+        report_id: baselineSource.report_id,
       },
       baseSha: baselineSource.base_sha,
       baseShortSha: bCommit?.short_sha || baselineSource.base_sha.slice(0, 10),
@@ -234,6 +242,7 @@ function openOverviewCell({ testId, dev, kind }) {
     kw: entry.kw,
     lf: entry.lf,
     d: entry.d,
+    cd: entry.cd,
     source_report_id: entry.report_id,
   };
 

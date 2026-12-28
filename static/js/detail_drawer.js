@@ -2,6 +2,25 @@ import { deleteReport, fetchReportDetail, fetchTestHistory, updateCherryPick } f
 import { computeDelta } from "./matrix_engine.js";
 import { escHtml } from "./utils.js";
 
+const CASE_ID_PREFIX_RE = /^([A-Za-z]?\d+[a-z]?)(?:[.:]|\s)/;
+
+function buildUniqueCasePrefixIndex(cases) {
+  const byPrefix = new Map();
+  for (const c of cases || []) {
+    if (!c?.name || c.verdict === "NOTE") continue;
+    const m = CASE_ID_PREFIX_RE.exec(c.name);
+    if (!m) continue;
+    const pfx = m[1];
+    if (!byPrefix.has(pfx)) byPrefix.set(pfx, []);
+    byPrefix.get(pfx).push(c);
+  }
+  const unique = new Map();
+  for (const [pfx, hits] of byPrefix.entries()) {
+    if (hits.length === 1) unique.set(pfx, hits[0]);
+  }
+  return unique;
+}
+
 function findHistoryBaseline(entries, olderBaselines, idx, deviceSlug) {
   const entry = entries[idx];
   const startIdx = entry.is_main_only ? idx + 1 : idx;
@@ -662,6 +681,10 @@ export class DetailDrawer {
     for (const bc of baseTest?.cases || []) {
       baseByName.set(bc.name, bc);
     }
+    const curNames = new Set((curTest.cases || []).map((c) => c.name));
+    const curPfx = buildUniqueCasePrefixIndex(curTest.cases || []);
+    const basePfx = buildUniqueCasePrefixIndex(baseTest?.cases || []);
+    const hasBaselineCases = (baseTest?.cases || []).length > 0;
 
     const headerHtml =
       `<div style="margin-bottom:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">` +
@@ -682,12 +705,21 @@ export class DetailDrawer {
 
     const rowsHtml = cases
       .map((c) => {
-        const prev = baseByName.get(c.name);
+        let prev = baseByName.get(c.name) || null;
+        if (!prev && c.verdict !== "NOTE") {
+          const m = CASE_ID_PREFIX_RE.exec(c.name || "");
+          if (m && curPfx.get(m[1]) === c) {
+            const cand = basePfx.get(m[1]);
+            if (cand && !curNames.has(cand.name)) {
+              prev = cand;
+            }
+          }
+        }
         let trCls = "";
-        let diffTxt = prev ? prev.verdict : "—";
+        let diffTxt = prev ? prev.verdict : (hasBaselineCases && c.verdict !== "NOTE" ? "NEW" : "—");
         if (prev && prev.verdict !== c.verdict) {
-          if (prev.verdict === "FAIL" && c.verdict === "PASS") trCls = "case-improved";
-          else if (prev.verdict === "PASS" && c.verdict === "FAIL") trCls = "case-regressed";
+          if ((prev.verdict === "FAIL" || prev.verdict === "ABORT") && c.verdict === "PASS") trCls = "case-improved";
+          else if (prev.verdict === "PASS" && (c.verdict === "FAIL" || c.verdict === "ABORT")) trCls = "case-regressed";
           diffTxt = `${prev.verdict} → ${c.verdict}`;
         }
         const checksHtml = (c.checks || []).length

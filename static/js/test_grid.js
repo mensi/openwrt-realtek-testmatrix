@@ -283,8 +283,12 @@ export function renderTestOverviewTable(container, overviewData, filters, callba
           const shortSha = commit?.short_sha || mainRes.base_sha.slice(0, 12);
           const dateStr = formatShortDate(commit?.committed_at || mainRes.finished_at);
           const kwNote = mainRes.kw > 0 ? ` (${mainRes.kw} kw)` : "";
+          const mainCd = mainRes.cd && mainRes.prev && (!mainRes.cd.b || mainRes.cd.b === mainRes.prev.report_id) ? mainRes.cd : null;
+          const newFailNote = delta === "none" && mainCd && mainCd.nf > 0
+            ? ` · +${mainCd.nf} new failing case${mainCd.nf === 1 ? "" : "s"}`
+            : "";
           const deltaLabel = delta === "halo-pass" ? " · FIXED" : delta === "halo-fail" ? " · REGRESSED" : "";
-          const title = `${test.id} on ${dev.display_name}\nMain ${shortSha}: ${mainRes.s.toUpperCase()} (${mainRes.p} pass, ${mainRes.f} fail, ${mainRes.k} skip${kwNote})${deltaLabel}\nClick to inspect report`;
+          const title = `${test.id} on ${dev.display_name}\nMain ${shortSha}: ${mainRes.s.toUpperCase()} (${mainRes.p} pass, ${mainRes.f} fail, ${mainRes.k} skip${kwNote})${deltaLabel}${newFailNote}\nClick to inspect report`;
 
           cellInner += `<button type="button" class="ov-main-btn${deltaCls}" data-tid="${escHtml(test.id)}" data-dev="${escHtml(dev.slug)}" data-kind="main" title="${escHtml(title)}">`;
           cellInner += `<span class="ov-main-top"><span class="dot ${dotClass(mainRes)}"></span><span class="ov-verdict ov-v-${escHtml(mainRes.s)}">${escHtml(formatCounts(mainRes))}</span></span>`;
@@ -305,6 +309,16 @@ export function renderTestOverviewTable(container, overviewData, filters, callba
           }
           if (cpDelta === "halo-pass") cpTitleParts.push("Fixes latest main result!");
           else if (cpDelta === "halo-fail") cpTitleParts.push("Regresses vs latest main result!");
+          else if (
+            cpDelta === "none" &&
+            inflightRes.cd &&
+            mainRes &&
+            (!inflightRes.cd.b || inflightRes.cd.b === mainRes.report_id) &&
+            inflightRes.cd.nf > 0
+          ) {
+            const nf = inflightRes.cd.nf;
+            cpTitleParts.push(`+${nf} new failing case${nf === 1 ? "" : "s"} (no regressions)`);
+          }
 
           cellInner += `<button type="button" class="ov-cp-btn${cpDeltaCls}" data-tid="${escHtml(test.id)}" data-dev="${escHtml(dev.slug)}" data-kind="inflight" title="${escHtml(cpTitleParts.join("\n"))}">`;
           cellInner += `<span class="dot dot-sm ${dotClass(inflightRes)}"></span><span class="ov-cp-label">${escHtml(prLabel)}</span><span class="ov-cp-count">${escHtml(formatCounts(inflightRes))}</span>`;

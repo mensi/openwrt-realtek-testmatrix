@@ -20,14 +20,22 @@ export function buildOrderedTests(catalog) {
 
 export function computeDelta(curr, base) {
   if (!curr || !base) return "none";
-  if (curr.s === "skip" && base.s === "skip") return "none";
+  if (curr.s === "skip" || base.s === "skip") return "none";
+
+  // Staying ok with more passing cases is neither a fix nor a regression
+  if (base.s === "ok" && curr.s === "ok") {
+    return "none";
+  }
 
   // Full status transitions
   if ((base.s === "fail" || base.s === "abort") && curr.s === "ok") {
     return "halo-pass";
   }
-  if (base.s === "ok" && (curr.s === "fail" || curr.s === "abort")) {
-    return "halo-fail";
+  if (base.s === "abort") {
+    return "none";
+  }
+  if (curr.s === "abort") {
+    return base.s === "ok" ? "halo-fail" : "none";
   }
 
   // New kernel warnings or leftover state
@@ -37,14 +45,29 @@ export function computeDelta(curr, base) {
     return "halo-fail";
   }
 
-  // Sub-case improvements / regressions while still failing (e.g. 16/38 -> 22/38)
-  if (curr.s !== "skip" && base.s !== "skip") {
-    if (curr.s !== "abort" && (curr.p > base.p && curr.f <= base.f || curr.f < base.f && curr.p >= base.p)) {
-      return "halo-pass";
-    }
-    if (curr.f > base.f || (curr.p < base.p && curr.s !== "skip")) {
+  // Exact per-case diff when available for this baseline report
+  const baseRid = base.report_id || base.source_report_id || "";
+  const cd = curr.cd;
+  if (cd && (!cd.b || !baseRid || cd.b === baseRid) && cd.c > 0) {
+    if (cd.r > 0) return "halo-fail";
+    if (cd.i > 0) return "halo-pass";
+    if (curr.p > base.p && curr.f <= base.f && cd.nf === 0) return "halo-pass";
+    return "none";
+  }
+
+  // Fallback for legacy summary-only reports without per-case data
+  if (base.s === "ok" && curr.s === "fail") {
+    if ((base.p === 0 && base.f === 0) || curr.p < base.p) {
       return "halo-fail";
     }
+    return "none";
+  }
+
+  if (curr.p > base.p && curr.f <= base.f) {
+    return "halo-pass";
+  }
+  if (curr.p < base.p && curr.f > base.f) {
+    return "halo-fail";
   }
 
   return "none";

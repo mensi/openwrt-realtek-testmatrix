@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.auth import get_settings
+from app.case_diff import diff_case_maps, load_case_maps, needs_case_diff
 from app.catalog import load_catalog
 from app.config import Settings
 from app.db import get_conn
@@ -524,6 +525,71 @@ def get_matrix(
                 catalog_test_ids=catalog_test_ids,
             )
 
+        # Attach case-level diffs against each test's resolved baseline (only for non-trivial ok/fail pairs)
+        if reports and main_commits:
+            merged_cells: dict[tuple[str, str], dict[str, tuple[str, dict[str, Any]]]] = {}
+            for r in reports:
+                cell = merged_cells.setdefault((r["target_key"], r["device_slug"]), {})
+                for tid, tdata in r["tests"].items():
+                    cell[tid] = (r["id"], tdata)
+
+            main_target_by_sha = {t["base_sha"]: t["target_key"] for t in targets if t["is_main_only"]}
+            stacks_by_base: dict[str, list[str]] = {}
+            for t in targets:
+                if not t["is_main_only"]:
+                    stacks_by_base.setdefault(t["base_sha"], []).append(t["target_key"])
+
+            def _find_matrix_baseline(dev_slug: str, tid: str, start_idx: int) -> tuple[str, dict[str, Any]] | None:
+                for i in range(start_idx, len(main_commits)):
+                    mt_key = main_target_by_sha.get(main_commits[i]["sha"])
+                    if not mt_key:
+                        continue
+                    hit = merged_cells.get((mt_key, dev_slug), {}).get(tid)
+                    if hit is not None:
+                        return hit
+                wb = window_baselines.get(dev_slug, {}).get(tid)
+                if wb and wb.get("report_id"):
+                    return (wb["report_id"], wb)
+                return None
+
+            diff_pairs: list[tuple[str, str, str]] = []
+            needed_rids: set[str] = set()
+            device_slugs = [d["slug"] for d in devices]
+
+            for m_idx, mc in enumerate(main_commits):
+                sha = mc["sha"]
+                for st_key in stacks_by_base.get(sha, ()):
+                    for dev_slug in device_slugs:
+                        cell = merged_cells.get((st_key, dev_slug))
+                        if not cell:
+                            continue
+                        for tid, (curr_rid, curr_sum) in cell.items():
+                            base_hit = _find_matrix_baseline(dev_slug, tid, m_idx)
+                            if base_hit and needs_case_diff(curr_sum, base_hit[1]):
+                                diff_pairs.append((curr_rid, base_hit[0], tid))
+                                needed_rids.add(curr_rid)
+                                needed_rids.add(base_hit[0])
+
+                mt_key = main_target_by_sha.get(sha)
+                if mt_key:
+                    for dev_slug in device_slugs:
+                        cell = merged_cells.get((mt_key, dev_slug))
+                        if not cell:
+                            continue
+                        for tid, (curr_rid, curr_sum) in cell.items():
+                            base_hit = _find_matrix_baseline(dev_slug, tid, m_idx + 1)
+                            if base_hit and needs_case_diff(curr_sum, base_hit[1]):
+                                diff_pairs.append((curr_rid, base_hit[0], tid))
+                                needed_rids.add(curr_rid)
+                                needed_rids.add(base_hit[0])
+
+            if needed_rids:
+                case_maps = load_case_maps(conn, needed_rids)
+                for curr_rid, base_rid, tid in diff_pairs:
+                    diff = diff_case_maps(case_maps.get((curr_rid, tid)), case_maps.get((base_rid, tid)))
+                    if diff is not None:
+                        tests_by_report[curr_rid][tid]["cd"] = {**diff, "b": base_rid}
+
     return {
         "catalog": catalog,
         "devices": devices,
@@ -698,6 +764,38 @@ def get_test_history(
             }
             for r in target_rows
         ]
+
+        if entries:
+            hist_pairs: list[tuple[dict[str, Any], str]] = []
+            hist_rids: set[str] = set()
+            for idx, entry in enumerate(entries):
+                start_idx = idx + 1 if entry["is_main_only"] else idx
+                for dev_slug, res in entry["results"].items():
+                    base_res: dict[str, Any] | None = None
+                    for j in range(start_idx, len(entries)):
+                        cand = entries[j]
+                        if not cand["is_main_only"]:
+                            continue
+                        cand_res = cand["results"].get(dev_slug)
+                        if cand_res is not None:
+                            base_res = cand_res
+                            break
+                    if base_res is None:
+                        base_res = older_by_device.get(dev_slug)
+                    if base_res and base_res.get("report_id") and needs_case_diff(res, base_res):
+                        hist_pairs.append((res, base_res["report_id"]))
+                        hist_rids.add(res["report_id"])
+                        hist_rids.add(base_res["report_id"])
+
+            if hist_rids:
+                hist_case_maps = load_case_maps(conn, hist_rids, test_id=test_id)
+                for res, base_rid in hist_pairs:
+                    diff = diff_case_maps(
+                        hist_case_maps.get((res["report_id"], test_id)),
+                        hist_case_maps.get((base_rid, test_id)),
+                    )
+                    if diff is not None:
+                        res["cd"] = {**diff, "b": base_rid}
 
     return {
         "test": test_meta,
@@ -936,6 +1034,34 @@ def get_overview(
         for dev_inflight in in_flight.values():
             for entry in dev_inflight.values():
                 entry["cherry_pick_ids"] = cp_by_target.get(entry["target_key"], [])
+
+        ov_pairs: list[tuple[dict[str, Any], str, str]] = []
+        ov_rids: set[str] = set()
+        for dev in devices:
+            slug = dev["slug"]
+            dev_main = latest_main.get(slug, {})
+            for tid, main_entry in dev_main.items():
+                prev = main_entry.get("prev")
+                if prev and needs_case_diff(main_entry, prev):
+                    ov_pairs.append((main_entry, prev["report_id"], tid))
+                    ov_rids.add(main_entry["report_id"])
+                    ov_rids.add(prev["report_id"])
+            for tid, inf_entry in in_flight.get(slug, {}).items():
+                main_entry = dev_main.get(tid)
+                if main_entry and needs_case_diff(inf_entry, main_entry):
+                    ov_pairs.append((inf_entry, main_entry["report_id"], tid))
+                    ov_rids.add(inf_entry["report_id"])
+                    ov_rids.add(main_entry["report_id"])
+
+        if ov_rids:
+            ov_case_maps = load_case_maps(conn, ov_rids)
+            for entry, base_rid, tid in ov_pairs:
+                diff = diff_case_maps(
+                    ov_case_maps.get((entry["report_id"], tid)),
+                    ov_case_maps.get((base_rid, tid)),
+                )
+                if diff is not None:
+                    entry["cd"] = {**diff, "b": base_rid}
 
     return {
         "catalog": catalog,

@@ -10,6 +10,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from app.case_diff import build_case_verdict_map
 from app.config import Settings
 from app.db import get_conn
 from app.git_sync import GitMirror, compute_patch_id
@@ -396,6 +397,18 @@ def ingest_report(
             ],
         )
 
+        conn.execute("DELETE FROM report_test_cases WHERE report_id = ?", (report_id,))
+        case_rows: list[tuple[str, str, str]] = []
+        for t in submission.tests:
+            cmap = build_case_verdict_map(t.cases)
+            if cmap:
+                case_rows.append((report_id, t.id, json.dumps(cmap, separators=(",", ":"))))
+        if case_rows:
+            conn.executemany(
+                "INSERT INTO report_test_cases (report_id, test_id, cases_json) VALUES (?, ?, ?)",
+                case_rows,
+            )
+
     return {
         "report_id": report_id,
         "target_key": target_key,
@@ -429,6 +442,61 @@ def delete_report(settings: Settings, report_id: str) -> bool:
     if json_file.is_file():
         json_file.unlink(missing_ok=True)
     return True
+
+
+def backfill_report_test_cases(settings: Settings) -> int:
+    """Populate report_test_cases from stored report JSON files for existing reports."""
+    inserted = 0
+    with get_conn(settings.db_path) as conn:
+        pending = conn.execute(
+            """
+            SELECT r.id, r.json_path
+            FROM reports r
+            WHERE EXISTS (SELECT 1 FROM report_tests rt WHERE rt.report_id = r.id)
+              AND NOT EXISTS (SELECT 1 FROM report_test_cases rtc WHERE rtc.report_id = r.id)
+            """
+        ).fetchall()
+        if not pending:
+            return 0
+
+        rows_to_insert: list[tuple[str, str, str]] = []
+        for row in pending:
+            rel_path = row["json_path"]
+            if not rel_path:
+                continue
+            raw_path = settings.data_dir / rel_path
+            if raw_path.is_symlink():
+                continue
+            try:
+                json_file = safe_path_under(settings.reports_dir, raw_path)
+            except ValueError:
+                continue
+            if json_file.is_symlink() or not json_file.is_file():
+                continue
+            try:
+                payload = json.loads(json_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            rid = row["id"]
+            for t in payload.get("tests") or ():
+                if not isinstance(t, dict):
+                    continue
+                tid = t.get("id")
+                if not isinstance(tid, str) or not tid:
+                    continue
+                cmap = build_case_verdict_map(t.get("cases") or ())
+                if cmap:
+                    rows_to_insert.append((rid, tid, json.dumps(cmap, separators=(",", ":"))))
+
+        if rows_to_insert:
+            conn.executemany(
+                "INSERT OR IGNORE INTO report_test_cases (report_id, test_id, cases_json) VALUES (?, ?, ?)",
+                rows_to_insert,
+            )
+            inserted = len(rows_to_insert)
+    return inserted
 
 
 def rebuild_index_from_disk(settings: Settings, git_mirror: GitMirror) -> int:
