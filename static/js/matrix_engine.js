@@ -251,7 +251,7 @@ export function buildMatrixModel(data) {
 
     stacks.forEach((st, sIdx) => {
       const cps = (st.cherry_pick_ids || [])
-        .map((pid) => data.cherry_picks[pid])
+        .map((pid) => (Object.hasOwn(data.cherry_picks, pid) ? data.cherry_picks[pid] : null))
         .filter(Boolean);
       const cells = Object.create(null);
       for (const dev of data.devices || []) {

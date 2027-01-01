@@ -117,7 +117,7 @@ def _search_where_clause(query_text: str) -> tuple[str, list[Any]]:
     escaped = _escape_like(query_text.strip())
     pat = f"%{escaped}%"
     pr_str = query_text.strip().lstrip("#")
-    pr_num = int(pr_str) if pr_str.isdigit() else None
+    pr_num = int(pr_str) if (pr_str.isascii() and pr_str.isdigit() and len(pr_str) <= 9) else None
 
     cp_cond = "(cp.subject LIKE ? ESCAPE '\\' OR cp.note LIKE ? ESCAPE '\\' OR cp.orig_sha LIKE ? ESCAPE '\\'"
     cp_params: list[Any] = [pat, pat, pat]

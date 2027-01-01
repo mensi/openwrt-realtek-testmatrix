@@ -1,32 +1,20 @@
 from __future__ import annotations
 
-import importlib.util
+import gzip
 import io
-import json
 import subprocess
-import sys
 import tarfile
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.archive_parser import MAX_DECOMPRESSED_TAR_BYTES, MAX_RAW_FILE_BYTES, MAX_TAR_MEMBERS, parse_log_archive
 from app.auth import LOCAL_ADMIN_LOGIN, ensure_local_admin_user, upsert_github_user
 from app.config import Settings
 from app.db import get_conn, init_db
 from app.main import create_app
 from app.storage import format_patch_mbox, slugify
-
-AGENT_DIR = Path("/workspace/openwrt-realtek-agent")
-
-
-def _load_collector():
-    sys.dont_write_bytecode = True
-    spec = importlib.util.spec_from_file_location("collect_report_sec", AGENT_DIR / "scripts" / "collect-report.py")
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def test_critical1_no_local_admin_or_rename_hijack(tmp_path: Path):
@@ -195,72 +183,147 @@ def test_high2_high4_medium3_token_scope_csrf_limits_and_headers(tmp_path: Path)
         assert client.patch(f"/api/admin/users/{my_id}", json={"is_admin": False}, headers=csrf).status_code == 400
 
 
-def test_agent_collector_and_run_all_security(tmp_path: Path):
-    col = _load_collector()
+def test_archive_upload_security(tmp_path: Path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        openwrt_reference_repo=None,
+        bootstrap_admin_token="super-secret-bootstrap-token",
+        git_sync_interval_s=0,
+    )
+    app = create_app(settings)
+    csrf = {"X-Requested-With": "rtm"}
 
-    # HIGH-1: SSH option injection & remote_dir newline rejected
-    with pytest.raises(ValueError, match="Invalid SSH target"):
-        col._read_files_from_ssh("-oProxyCommand=id", "/tmp/realtek-tests")
-    with pytest.raises(ValueError, match="Invalid remote directory"):
-        col._read_files_from_ssh("root@switch", "/tmp/tests\nid")
+    def build_gz(entries: list[tuple[str, bytes | None, bytes]]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data, kind in entries:
+                info = tarfile.TarInfo(name)
+                if kind == tarfile.SYMTYPE:
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = "/etc/passwd"
+                    tf.addfile(info)
+                elif kind == tarfile.LNKTYPE:
+                    info.type = tarfile.LNKTYPE
+                    info.linkname = "info"
+                    tf.addfile(info)
+                else:
+                    assert data is not None
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
 
-    # HIGH-5: Symlinks in --from-dir are skipped (no local file exfiltration)
-    secret = tmp_path / "secret.key"
-    secret.write_text("TOP_SECRET_KEY", encoding="utf-8")
-    d = tmp_path / "logs"
-    d.mkdir()
-    (d / "bridge-basics.txt").symlink_to(secret)
-    (d / "real.txt").write_text("PASS: 1. ok\n", encoding="utf-8")
-    files = col._read_files_from_dir(d)
-    assert "bridge-basics.txt" not in files
-    assert "real.txt" in files
+    good_info = (
+        b"BOARD='__proto__'\n"
+        b"SOC='Realtek RTL9302D'\n"
+        b"DISTRIB_REVISION='r39957-abcdef1234'\n"
+    )
+    good_gz = build_gz(
+        [
+            ("info", good_info, tarfile.REGTYPE),
+            ("sym.txt", None, tarfile.SYMTYPE),
+            ("hard.txt", None, tarfile.LNKTYPE),
+            ("constructor.txt", b"PASS: 1. reserved id\n", tarfile.REGTYPE),
+            ("ctrl-test.txt", b"PASS: 1. ansi \x1b[31mred\x1b[0m \x07bell  ok\n", tarfile.REGTYPE),
+        ]
+    )
 
-    # MEDIUM-4: Oversized tar member rejected
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
-        info = tarfile.TarInfo("huge.txt")
-        payload = b"A" * (col.MAX_RAW_FILE_BYTES + 10)
-        info.size = len(payload)
-        tf.addfile(info, io.BytesIO(payload))
-    buf.seek(0)
-    with tarfile.open(fileobj=buf, mode="r:*") as tf:
-        with pytest.raises(ValueError, match="exceeds"):
-            col._read_files_from_tar_stream(tf)
+    # Gzip bomb (> MAX_DECOMPRESSED_TAR_BYTES from tiny compressed body)
+    bomb_gz = gzip.compress(b"\x00" * (MAX_DECOMPRESSED_TAR_BYTES + 1024), compresslevel=9)
+    assert len(bomb_gz) < settings.max_report_bytes
 
-    # MEDIUM-4: Plain HTTP to non-loopback refused unless allow_insecure_http=True
-    with pytest.raises(SystemExit, match="Refusing to send Bearer token over http://example.com"):
-        col.submit_report("http://example.com", "rtm_secret", {"tests": []})
+    # Oversized tar member (> MAX_RAW_FILE_BYTES)
+    big_member_gz = build_gz([("huge.txt", b"A" * (MAX_RAW_FILE_BYTES + 10), tarfile.REGTYPE)])
 
-    # LOW-2: run-all.sh write_json strips raw ANSI/control bytes so results.json stays valid JSON
-    out = tmp_path / "out"
-    out.mkdir()
-    (out / "ctrl-test.txt").write_bytes(b"PASS: 1. ansi \x1b[31mred\x1b[0m \x07bell\n")
-    (out / "ctrl-test.dmesg").write_text("", encoding="utf-8")
-    (out / "ctrl-test.left").write_text("", encoding="utf-8")
-    (out / ".summary.tsv").write_text("ctrl-test\t1\t0\t0\t0\t0\t0\t1\t0\tok\n", encoding="utf-8")
-    run_all = (AGENT_DIR / "tests" / "run-all.sh").read_text(encoding="utf-8")
-    fn = run_all[run_all.index("write_json() {") : run_all.index("on_exit() {")]
-    harness = f"""
-set -u
-OUT="{out}"
-STARTED_AT="2026-12-27T12:00:00Z"
-SUITE_VER="test"
-SUITE_SUM="12345678"
-LOOPS=2
-PORTS="lan3 lan4"
-FREE=""
-ONLY="ctrl-test"
-KBAD="WARNING:"
-JSON_WRITTEN=
-{fn}
-write_json
-"""
-    subprocess.run(["bash", "-c", harness], check=True)
-    parsed = json.loads((out / "results.json").read_text(encoding="utf-8"))
-    assert parsed["tests"][0]["id"] == "ctrl-test"
-    assert "\x1b" not in parsed["tests"][0]["cases"][0]["name"]
-    assert "\x07" not in parsed["tests"][0]["cases"][0]["name"]
-    assert slugify("__proto__") == "device-proto"
+    # Too many tar members (> MAX_TAR_MEMBERS)
+    many_members_gz = build_gz(
+        [(f"m{i}.txt", b"ok\n", tarfile.REGTYPE) for i in range(MAX_TAR_MEMBERS + 2)]
+    )
+
+    # Path traversal member
+    traversal_gz = build_gz([("../../etc/passwd", b"root:x:0:0", tarfile.REGTYPE)])
+
+    with TestClient(app) as client:
+        # Unauthenticated upload rejected (403 CSRF without Bearer, 401 with CSRF or invalid Bearer)
+        assert (
+            client.post("/api/reports/upload", content=good_gz, headers={"Content-Type": "application/gzip"}).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/reports/upload",
+                content=good_gz,
+                headers={"Content-Type": "application/gzip", "Authorization": "Bearer rtm_invalid"},
+            ).status_code
+            == 401
+        )
+
+        # Sign in as admin and mint contributor token
+        assert client.post("/api/auth/bootstrap", json={"token": "super-secret-bootstrap-token"}, headers=csrf).status_code == 200
+        tok = client.post("/api/tokens", json={"name": "runner"}, headers=csrf).json()["token"]
+        bearer = {"Authorization": f"Bearer {tok}"}
+
+        # Wrong Content-Type rejected 415
+        for bad_ct in ("text/plain", "application/json"):
+            assert client.post("/api/reports/upload", content=good_gz, headers={**bearer, "Content-Type": bad_ct}).status_code == 415
+
+        # Oversized compressed body rejected 413
+        oversized = b"\x00" * (settings.max_report_bytes + 128)
+        assert (
+            client.post(
+                "/api/reports/upload",
+                content=oversized,
+                headers={**bearer, "Content-Type": "application/gzip"},
+            ).status_code
+            == 413
+        )
+
+        # Gzip bomb, oversized member, too many members, and path traversal rejected 422
+        for bad_gz in (bomb_gz, big_member_gz, many_members_gz, traversal_gz):
+            r = client.post(
+                "/api/reports/upload",
+                content=bad_gz,
+                headers={**bearer, "Content-Type": "application/gzip"},
+            )
+            assert r.status_code == 422, r.text
+
+        # Unapproved GitHub user rejected 403
+        unapproved_uid = upsert_github_user(settings, github_id=7777, github_login="pending-user", avatar_url=None)
+        from app.auth import generate_api_token
+        unapproved_tok, prefix, tok_hash = generate_api_token()
+        with get_conn(settings.db_path) as conn:
+            conn.execute(
+                "INSERT INTO api_tokens (user_id, name, token_prefix, token_sha256, created_at) VALUES (?, ?, ?, ?, ?)",
+                (unapproved_uid, "pending", prefix, tok_hash, "2026-12-28T00:00:00Z"),
+            )
+        assert (
+            client.post(
+                "/api/reports/upload",
+                content=good_gz,
+                headers={"Authorization": f"Bearer {unapproved_tok}", "Content-Type": "application/gzip"},
+            ).status_code
+            == 403
+        )
+
+        # Valid archive with symlinks, hardlinks, reserved names, and ANSI escapes succeeds cleanly
+        r_ok = client.post(
+            "/api/reports/upload",
+            content=good_gz,
+            headers={**bearer, "Content-Type": "application/gzip"},
+        )
+        assert r_ok.status_code == 201, r_ok.text
+        res = r_ok.json()
+        assert res["device_slug"] == "device-proto"
+        assert res["tests_parsed"] == 1
+        detail = client.get(f"/api/reports/{res['report_id']}").json()
+        t = detail["tests"][0]
+        assert t["id"] == "ctrl-test"
+        assert "\x1b" not in t["cases"][0]["name"]
+        assert "\x07" not in t["cases"][0]["name"]
+        assert slugify("__proto__") == "device-proto"
+
+    # Direct parser check: path traversal raises ValueError
+    with pytest.raises(ValueError, match="unsafe path"):
+        parse_log_archive(traversal_gz)
 
 
 def test_deployment_improvements(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -404,4 +467,267 @@ def test_versioned_static_asset_caching(tmp_path: Path):
 
         r_bad = client.get("/static/v/000000000000/styles.css")
         assert r_bad.status_code == 404
+
+
+def test_xss_payloads_safely_stored_and_escaped(tmp_path: Path):
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        openwrt_reference_repo=None,
+        bootstrap_admin_token="super-secret-bootstrap-token",
+        git_sync_interval_s=0,
+    )
+    app = create_app(settings)
+    csrf = {"X-Requested-With": "rtm"}
+    payloads = [
+        "<script>alert(1)</script>",
+        '"><img src=x onerror=alert(1)>',
+        "<svg/onload=alert(1)>",
+        "' onmouseover='alert(1)",
+    ]
+
+    info_text = (
+        f"MODEL='{payloads[0]} {payloads[1]}'\n"
+        f"BOARD='{payloads[2]}'\n"
+        f"SOC='Realtek RTL9302D {payloads[3]}'\n"
+        f"ONLY='{payloads[0]}'\n"
+        f"TESTS='{payloads[1]} (sum 12345678)'\n"
+        "DISTRIB_REVISION='r39957-abcdef1234'\n"
+    ).encode("utf-8")
+    txt_body = (
+        f"PASS: 1. {payloads[0]}  {payloads[1]}\n"
+        f"FAIL: 2. {payloads[2]}  {payloads[3]}\n"
+        f"      - {payloads[0]} {payloads[2]}\n"
+    ).encode("utf-8")
+    dmesg_body = f"[1.0] WARNING: {payloads[0]} {payloads[1]}\n".encode("utf-8")
+    left_body = f"> {payloads[2]} {payloads[3]}\n".encode("utf-8")
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data in (
+            ("info", info_text),
+            ("xss-test.txt", txt_body),
+            ("xss-test.dmesg", dmesg_body),
+            ("xss-test.left", left_body),
+        ):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    gz = buf.getvalue()
+
+    with TestClient(app) as client:
+        assert client.post("/api/auth/bootstrap", json={"token": "super-secret-bootstrap-token"}, headers=csrf).status_code == 200
+        tok = client.post("/api/tokens", json={"name": "xss-runner"}, headers=csrf).json()["token"]
+        bearer = {"Authorization": f"Bearer {tok}"}
+
+        r = client.post(
+            "/api/reports/upload",
+            params={"note": payloads[1]},
+            content=gz,
+            headers={**bearer, "Content-Type": "application/gzip"},
+        )
+        assert r.status_code == 201, r.text
+        report_id = r.json()["report_id"]
+
+        detail_resp = client.get(f"/api/reports/{report_id}")
+        assert detail_resp.status_code == 200
+        assert "application/json" in detail_resp.headers["content-type"]
+        assert detail_resp.headers["x-content-type-options"] == "nosniff"
+        assert "script-src 'self'" in detail_resp.headers["content-security-policy"]
+        detail = detail_resp.json()
+        assert detail["tests"][0]["id"] == "xss-test"
+        assert detail["tests"][0]["log_txt"]
+        assert detail["tests"][0]["dmesg_txt"]
+        assert detail["tests"][0]["left_txt"]
+
+    # Verify static/js/utils.js escHtml escapes every dangerous HTML metacharacter
+    node_script = (
+        "import('./static/js/utils.js').then(({ escHtml }) => {"
+        f"  const payloads = {payloads!r};"
+        "  for (const p of payloads) {"
+        "    const out = escHtml(p);"
+        "    if (/[<>\"']/.test(out)) { console.error('UNESCAPED:', out); process.exit(1); }"
+        "  }"
+        "  console.log('ESC_HTML_OK');"
+        "});"
+    )
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", node_script],
+        cwd="/workspace/openwrt-realtek-testmatrix",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "ESC_HTML_OK" in proc.stdout
+
+
+def test_blinded_review_findings_regressions(tmp_path: Path):
+    import time
+
+    from app.archive_parser import _parse_suite_version
+    from app.git_sync import compute_patch_id
+
+    # High #3: Multi-commit mbox smuggling rejected by format_patch_mbox and compute_patch_id
+    diff_a = (
+        "diff --git a/a.c b/a.c\n"
+        "index 1111111..2222222 100644\n"
+        "--- a/a.c\n+++ b/a.c\n@@ -1 +1 @@\n-int a=0;\n+int a=1;\n"
+    )
+    diff_b = (
+        "diff --git a/b.c b/b.c\n"
+        "index 3333333..4444444 100644\n"
+        "--- a/b.c\n+++ b/b.c\n@@ -1 +1 @@\n-int b=0;\n+int b=1;\n"
+    )
+    smuggled_raw_plus_one = (
+        f"{diff_a}\nFrom {'1'*40} Mon Sep 17 00:00:00 2001\n"
+        f"From: a <a@b>\nDate: Mon, 1 Jan 2026 00:00:00 +0000\nSubject: [PATCH] extra\n\n{diff_b}"
+    )
+    with pytest.raises(ValueError, match="at most one patch"):
+        format_patch_mbox(smuggled_raw_plus_one, subject="benign")
+
+    smuggled_nonhex_from = (
+        f"From user@example.com Mon Sep 17 00:00:00 2001\nSubject: a\n\n{diff_a}\n"
+        f"From user2@example.com Mon Sep 17 00:00:00 2001\nSubject: b\n\n{diff_b}"
+    )
+    with pytest.raises(ValueError, match="at most one patch"):
+        format_patch_mbox(smuggled_nonhex_from, subject="benign")
+
+    with pytest.raises(ValueError, match="exactly one commit"):
+        compute_patch_id(smuggled_nonhex_from)
+
+    # High #2: ReDoS regression checks finish fast (<1s)
+    t0 = time.monotonic()
+    ver, md5 = _parse_suite_version(" " * 500_000 + "x")
+    assert ver == "x" and md5 == ""
+    assert (time.monotonic() - t0) < 1.0
+
+    # High #1 & Low #8 & Low #11: malformed results.json, dmesg ReDoS, backslash traversal
+    def make_gz(entries: dict[str, bytes]) -> bytes:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for name, data in entries.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    with pytest.raises(ValueError, match="unsafe path"):
+        parse_log_archive(make_gz({"..\\info": b"BOARD='x'\n"}))
+
+    with pytest.raises(ValueError, match="Invalid tests list"):
+        parse_log_archive(make_gz({"results.json": b'{"openwrt_release":{"revision":"r1-abcdef1234"},"tests":123}'}))
+
+    dup_entries = [{"id": "a", "status": "ok"} for _ in range(500)]
+    dup_json = ('{"openwrt_release":{"revision":"r1-abcdef1234"},"tests":' + str(dup_entries).replace("'", '"') + "}").encode()
+    sub_dup, _ = parse_log_archive(make_gz({"results.json": dup_json, "a.txt": b"PASS: 1. ok  ok\n"}))
+    assert len(sub_dup.tests) == 1
+
+    many_entries = [{"id": f"t{i}", "status": "ok"} for i in range(260)]
+    many_json = ('{"openwrt_release":{"revision":"r1-abcdef1234"},"tests":' + str(many_entries).replace("'", '"') + "}").encode()
+    with pytest.raises(ValueError, match="maximum of 256 tests"):
+        parse_log_archive(make_gz({"results.json": many_json}))
+
+    t0 = time.monotonic()
+    parse_log_archive(
+        make_gz(
+            {
+                "info": b"DISTRIB_REVISION='r1-abcdef1234'\n",
+                "t1.txt": b"PASS: 1. ok  ok\n",
+                "t1.dmesg": b"rcu" * 600_000,
+            }
+        )
+    )
+    assert (time.monotonic() - t0) < 1.0
+
+    # Medium #4: Renamed admin whose old login stays in ADMIN_GITHUB_USERS cannot be hijacked
+    s_adm = Settings(
+        data_dir=tmp_path / "adm_data",
+        openwrt_reference_repo=None,
+        bootstrap_admin_token="super-secret-bootstrap-token",
+        git_sync_interval_s=0,
+    )
+    init_db(s_adm.db_path)
+    s_adm.admin_github_users = {"alice"}
+    alice_uid = upsert_github_user(s_adm, github_id=101, github_login="alice", avatar_url=None)
+    # Attacker grabs freed username 'alice' while 'alice' is still in ADMIN_GITHUB_USERS
+    eve_uid = upsert_github_user(s_adm, github_id=202, github_login="alice", avatar_url=None)
+    assert eve_uid != alice_uid
+    with get_conn(s_adm.db_path) as conn:
+        eve = conn.execute("SELECT is_admin, is_approved FROM users WHERE id = ?", (eve_uid,)).fetchone()
+        assert eve["is_admin"] == 0 and eve["is_approved"] == 0
+
+    # Medium #6, Medium #7, Low #8, Low #10 via HTTP API
+    settings = Settings(
+        data_dir=tmp_path / "api_data",
+        openwrt_reference_repo=None,
+        bootstrap_admin_token="super-secret-bootstrap-token",
+        git_sync_interval_s=0,
+    )
+    app = create_app(settings)
+    csrf = {"X-Requested-With": "rtm"}
+    with TestClient(app) as client:
+        assert client.post("/api/auth/bootstrap", json={"token": "super-secret-bootstrap-token"}, headers=csrf).status_code == 200
+        tok = client.post("/api/tokens", json={"name": "sec"}, headers=csrf).json()["token"]
+        bearer = {"Authorization": f"Bearer {tok}"}
+
+        # Duplicate test_id rejected 422 with zero orphaned report files
+        r_dup = client.post(
+            "/api/reports",
+            json={
+                "device": {"slug": "sw1", "display_name": "Sw1", "soc_family": "RTL930x"},
+                "target": {"base_commit": "abcdef1234", "cherry_picks": []},
+                "tests": [
+                    {"id": "eth-tx-reclaim", "status": "ok"},
+                    {"id": "eth-tx-reclaim", "status": "fail"},
+                ],
+            },
+            headers=bearer,
+        )
+        assert r_dup.status_code == 422
+        assert list(settings.reports_dir.glob("*.json")) == []
+
+        # Reserved patch_id rejected 422
+        r_res_pid = client.post(
+            "/api/reports",
+            json={
+                "device": {"slug": "sw1", "display_name": "Sw1", "soc_family": "RTL930x"},
+                "target": {
+                    "base_commit": "abcdef1234",
+                    "cherry_picks": [{"patch_id": "constructor", "subject": "bad"}],
+                },
+                "tests": [{"id": "bridge-basics", "status": "ok"}],
+            },
+            headers=bearer,
+        )
+        assert r_res_pid.status_code == 422
+
+        # Invalid calendar timestamp rejected 422; future timestamp clamped to server time
+        r_bad_ts = client.post(
+            "/api/reports",
+            json={
+                "device": {"slug": "sw1", "display_name": "Sw1", "soc_family": "RTL930x"},
+                "target": {"base_commit": "abcdef1234", "cherry_picks": []},
+                "run": {"finished_at": "9999-99-99T99:99:99Z"},
+                "tests": [{"id": "bridge-basics", "status": "ok"}],
+            },
+            headers=bearer,
+        )
+        assert r_bad_ts.status_code == 422
+
+        r_fut_ts = client.post(
+            "/api/reports",
+            json={
+                "device": {"slug": "sw1", "display_name": "Sw1", "soc_family": "RTL930x"},
+                "target": {"base_commit": "abcdef1234", "cherry_picks": []},
+                "run": {"finished_at": "9999-12-31T23:59:59Z"},
+                "tests": [{"id": "bridge-basics", "status": "ok"}],
+            },
+            headers=bearer,
+        )
+        assert r_fut_ts.status_code == 201
+        detail = client.get(f"/api/reports/{r_fut_ts.json()['report_id']}").json()
+        assert not detail["run"]["finished_at"].startswith("9999")
+
+        # Low #8: Unicode superscript and huge integer in search query return 200, not 500
+        assert client.get("/api/matrix?q=%C2%B2").status_code == 200
+        assert client.get("/api/matrix?q=99999999999999999999999999999").status_code == 200
 

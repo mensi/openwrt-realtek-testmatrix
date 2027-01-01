@@ -82,25 +82,30 @@ def format_patch_mbox(
     orig_sha: str | None = None,
 ) -> str:
     text = patch_text.replace("\r\n", "\n")
-    if len(MULTI_MBOX_RE.findall(text)) > 1:
-        raise ValueError("Each cherry-pick entry may contain at most one patch")
     if text.startswith("From ") and "\nSubject:" in text[:1024]:
-        return text if text.endswith("\n") else text + "\n"
-    sha = orig_sha if (orig_sha and re.match(r"^[0-9a-fA-F]{40}\Z", orig_sha)) else "0" * 40
-    clean_subject = _strip_header_newlines(subject)
-    clean_author = _strip_header_newlines(author_name or "OpenWrt Contributor <contributor@openwrt.org>")
-    if "<" not in clean_author:
-        clean_author = f"{clean_author} <contributor@openwrt.org>"
-    clean_date = _strip_header_newlines(authored_at or "Mon, 1 Jan 2026 00:00:00 +0000")
-    header = (
-        f"From {sha} Mon Sep 17 00:00:00 2001\n"
-        f"From: {clean_author}\n"
-        f"Date: {clean_date}\n"
-        f"Subject: [PATCH] {clean_subject}\n"
-        f"\n"
-    )
-    body = text if text.endswith("\n") else text + "\n"
-    return header + body
+        mbox = text if text.endswith("\n") else text + "\n"
+    else:
+        sha = orig_sha if (orig_sha and re.match(r"^[0-9a-fA-F]{40}\Z", orig_sha)) else "0" * 40
+        clean_subject = _strip_header_newlines(subject)
+        clean_author = _strip_header_newlines(author_name or "OpenWrt Contributor <contributor@openwrt.org>")
+        if "<" not in clean_author:
+            clean_author = f"{clean_author} <contributor@openwrt.org>"
+        clean_date = _strip_header_newlines(authored_at or "Mon, 1 Jan 2026 00:00:00 +0000")
+        header = (
+            f"From {sha} Mon Sep 17 00:00:00 2001\n"
+            f"From: {clean_author}\n"
+            f"Date: {clean_date}\n"
+            f"Subject: [PATCH] {clean_subject}\n"
+            f"\n"
+        )
+        body = text if text.endswith("\n") else text + "\n"
+        mbox = header + body
+
+    # Reject any embedded mbox separator after line 1 (covers both 40-hex and RFC 4155 forms)
+    _, _, rest = mbox.partition("\n")
+    if re.search(r"^From ", rest, re.MULTILINE):
+        raise ValueError("Each cherry-pick entry may contain at most one patch")
+    return mbox
 
 
 def refresh_target_merged_flags(conn: sqlite3.Connection, target_keys: list[str] | None = None) -> None:
@@ -148,10 +153,20 @@ def ingest_report(
     device_slug = slugify(dev.slug or dev.board_name or display_name)
     soc_family = normalize_soc_family(dev.soc_family, dev.soc_model, dev.system_type)
 
-    # Resolve & verify cherry-pick patch IDs and persist patches content-addressed (never overwrite)
+    # Reject duplicate test IDs before writing anything to disk
+    seen_test_ids: set[str] = set()
+    for t in submission.tests:
+        if t.id in seen_test_ids:
+            raise ValueError(f"Duplicate test id: {t.id!r}")
+        seen_test_ids.add(t.id)
+
+    # Validate & prepare cherry-pick patches before touching disk or opening the DB write transaction
     normalized_cps: list[dict[str, Any]] = []
+    pending_patch_writes: list[tuple[Path, str]] = []
     for cp in submission.target.cherry_picks:
         provided_pid = (cp.patch_id or "").strip()
+        if provided_pid.lower() in RESERVED_JS_NAMES:
+            raise ValueError(f"Reserved patch_id: {provided_pid!r}")
         has_patch = False
 
         if cp.patch and cp.patch.strip():
@@ -170,11 +185,11 @@ def ingest_report(
                     f"Submitted patch_id {provided_pid!r} does not match computed git patch-id {computed_pid!r}"
                 )
             pid = computed_pid
-            if not PATCH_ID_RE.match(pid):
+            if pid.lower() in RESERVED_JS_NAMES or not PATCH_ID_RE.match(pid):
                 raise ValueError(f"Invalid patch_id: {pid!r}")
             patch_path = safe_path_under(settings.patches_dir, settings.patches_dir / f"{pid}.patch")
             if not patch_path.exists():
-                atomic_write_text(patch_path, mbox_text)
+                pending_patch_writes.append((patch_path, mbox_text))
             has_patch = True
         else:
             pid = provided_pid
@@ -184,7 +199,7 @@ def ingest_report(
                 pid = f"sha-{cp.orig_sha[:12].lower()}"
             if not pid:
                 pid = f"sub-{hashlib.sha256(cp.subject.encode('utf-8')).hexdigest()[:12]}"
-            if not PATCH_ID_RE.match(pid):
+            if pid.lower() in RESERVED_JS_NAMES or not PATCH_ID_RE.match(pid):
                 raise ValueError(f"Invalid patch_id: {pid!r}")
             patch_path = safe_path_under(settings.patches_dir, settings.patches_dir / f"{pid}.patch")
             has_patch = patch_path.is_file()
@@ -203,47 +218,50 @@ def ingest_report(
             }
         )
 
+    # Resolve base commit metadata via git OUTSIDE the SQLite write transaction
+    commit_info = git_mirror.resolve_commit(submission.target.base_commit)
+    base_sha = commit_info["sha"]
+    patch_ids = [c["patch_id"] for c in normalized_cps]
+    target_key = compute_target_key(base_sha, patch_ids)
+
+    if not report_id:
+        ts_compact = re.sub(r"[^0-9T]", "", now)[:15]
+        report_id = f"{ts_compact}-{device_slug[:20]}-{secrets.token_hex(8)}"
+    if not REPORT_ID_RE.match(report_id):
+        raise ValueError(f"Invalid report_id: {report_id!r}")
+
+    rel_json_path = f"reports/{report_id}.json"
+    full_json_path = safe_path_under(settings.reports_dir, settings.data_dir / rel_json_path)
+
+    # Summarize test counts
+    pass_tests = sum(1 for t in submission.tests if t.status == "ok")
+    fail_tests = sum(1 for t in submission.tests if t.status == "fail")
+    skip_tests = sum(1 for t in submission.tests if t.status == "skip")
+    abort_tests = sum(1 for t in submission.tests if t.status == "abort")
+    tested_count = len(submission.tests)
+    finished_at = submission.run.finished_at or now
+    is_partial = 1 if (submission.run.is_partial or tested_count < 20) else 0
+
+    stored_json_text: str | None = None
+    if write_json_file:
+        stored_payload = submission.model_dump(by_alias=True)
+        stored_payload["report_id"] = report_id
+        stored_payload["submitted_at"] = now
+        stored_payload["submitter_login"] = submitter_login
+        stored_payload["device"]["slug"] = device_slug
+        stored_payload["device"]["display_name"] = display_name
+        stored_payload["device"]["soc_family"] = soc_family
+        stored_payload["target"]["base_commit"] = base_sha
+        stored_payload["target"]["target_key"] = target_key
+        for idx, cp_dict in enumerate(stored_payload["target"]["cherry_picks"]):
+            cp_dict["patch_id"] = normalized_cps[idx]["patch_id"]
+            if cp_dict.get("patch"):
+                cp_dict["patch_stored"] = True
+                cp_dict.pop("patch", None)
+        stored_json_text = json.dumps(stored_payload, indent=2) + "\n"
+
+    # Persist validated DB rows first, then write patch/report files (so failed DB writes leave no orphans)
     with get_conn(settings.db_path) as conn:
-        commit_info = git_mirror.resolve_commit(submission.target.base_commit, conn=conn)
-        base_sha = commit_info["sha"]
-        patch_ids = [c["patch_id"] for c in normalized_cps]
-        target_key = compute_target_key(base_sha, patch_ids)
-
-        if not report_id:
-            ts_compact = re.sub(r"[^0-9T]", "", now)[:15]
-            report_id = f"{ts_compact}-{device_slug[:20]}-{secrets.token_hex(3)}"
-        if not REPORT_ID_RE.match(report_id):
-            raise ValueError(f"Invalid report_id: {report_id!r}")
-
-        rel_json_path = f"reports/{report_id}.json"
-        full_json_path = safe_path_under(settings.reports_dir, settings.data_dir / rel_json_path)
-
-        # Summarize test counts
-        pass_tests = sum(1 for t in submission.tests if t.status == "ok")
-        fail_tests = sum(1 for t in submission.tests if t.status == "fail")
-        skip_tests = sum(1 for t in submission.tests if t.status == "skip")
-        abort_tests = sum(1 for t in submission.tests if t.status == "abort")
-        tested_count = len(submission.tests)
-        finished_at = submission.run.finished_at or now
-        is_partial = 1 if (submission.run.is_partial or tested_count < 20) else 0
-
-        if write_json_file:
-            stored_payload = submission.model_dump(by_alias=True)
-            stored_payload["report_id"] = report_id
-            stored_payload["submitted_at"] = now
-            stored_payload["submitter_login"] = submitter_login
-            stored_payload["device"]["slug"] = device_slug
-            stored_payload["device"]["display_name"] = display_name
-            stored_payload["device"]["soc_family"] = soc_family
-            stored_payload["target"]["base_commit"] = base_sha
-            stored_payload["target"]["target_key"] = target_key
-            for idx, cp_dict in enumerate(stored_payload["target"]["cherry_picks"]):
-                cp_dict["patch_id"] = normalized_cps[idx]["patch_id"]
-                if cp_dict.get("patch"):
-                    cp_dict["patch_stored"] = True
-                    cp_dict.pop("patch", None)
-            atomic_write_text(full_json_path, json.dumps(stored_payload, indent=2) + "\n")
-
         # Upsert device
         conn.execute(
             """
@@ -276,7 +294,8 @@ def ingest_report(
                     git_ref = COALESCE(excluded.git_ref, cherry_picks.git_ref),
                     note = COALESCE(excluded.note, cherry_picks.note),
                     has_patch_file = MAX(cherry_picks.has_patch_file, excluded.has_patch_file),
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by
                 """,
                 (
                     cp["patch_id"],
@@ -319,7 +338,7 @@ def ingest_report(
                 base_sha,
                 1 if not normalized_cps else 0,
                 now,
-                max(now, finished_at),
+                now,
                 base_main_pos,
                 base_committed_at,
             ),
@@ -408,6 +427,13 @@ def ingest_report(
                 "INSERT INTO report_test_cases (report_id, test_id, cases_json) VALUES (?, ?, ?)",
                 case_rows,
             )
+
+        # Write files only after all DB statements succeed (inside the transaction before commit)
+        for patch_path, mbox_text in pending_patch_writes:
+            if not patch_path.exists():
+                atomic_write_text(patch_path, mbox_text)
+        if stored_json_text is not None:
+            atomic_write_text(full_json_path, stored_json_text)
 
     return {
         "report_id": report_id,

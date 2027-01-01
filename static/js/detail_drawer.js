@@ -291,12 +291,13 @@ export class DetailDrawer {
       cpBox.appendChild(hdr);
 
       for (const cp of row.cherryPicks) {
+        const prNum = Number.isInteger(Number(cp.pr_number)) && Number(cp.pr_number) > 0 ? Number(cp.pr_number) : null;
         const item = document.createElement("div");
         item.style.cssText = "border-top:1px solid #dbeafe;padding-top:6px;display:flex;flex-direction:column;gap:4px;";
         item.innerHTML =
           `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">` +
           `<span style="font-weight:600;color:var(--text)">${escHtml(cp.subject)}</span>` +
-          (cp.pr_number ? `<a class="badge badge-pr" href="https://github.com/openwrt/openwrt/pull/${cp.pr_number}" target="_blank" rel="noopener">#${cp.pr_number}</a>` : "") +
+          (prNum ? `<a class="badge badge-pr" href="https://github.com/openwrt/openwrt/pull/${encodeURIComponent(String(prNum))}" target="_blank" rel="noopener">#${escHtml(prNum)}</a>` : "") +
           (cp.merged_in_sha ? `<span class="badge badge-merged">merged in ${escHtml(cp.merged_in_short_sha || cp.merged_in_sha.slice(0, 10))}</span>` : "") +
           `</div>` +
           (cp.note ? `<div style="font-size:11.5px;color:var(--text-muted)">Note: ${escHtml(cp.note)}</div>` : "");
@@ -305,7 +306,7 @@ export class DetailDrawer {
           const form = document.createElement("form");
           form.className = "cp-edit-form";
           form.innerHTML =
-            `<input type="number" name="pr_number" placeholder="OpenWrt PR #" value="${cp.pr_number ?? ""}" style="width:120px" />` +
+            `<input type="number" name="pr_number" placeholder="OpenWrt PR #" value="${prNum ?? ""}" style="width:120px" />` +
             `<input type="text" name="note" placeholder="Status note…" value="${escHtml(cp.note || "")}" style="flex:1;min-width:160px" />` +
             `<button class="btn btn-sm btn-primary" type="submit">Save</button>`;
           form.addEventListener("submit", async (ev) => {
@@ -367,7 +368,7 @@ export class DetailDrawer {
               : "dot-skip";
       const haloCls = delta !== "none" ? ` ${delta}` : "";
 
-      const summaryTxt = t ? `${t.p}/${t.p + t.f}` : "—";
+      const summaryTxt = t ? `${Number(t.p) || 0}/${(Number(t.p) || 0) + (Number(t.f) || 0)}` : "—";
       rowEl.innerHTML =
         `<span style="display:inline-flex;align-items:center;gap:6px;min-width:0">` +
         `<i class="dot ${dotCls}${haloCls}"></i>` +
@@ -457,19 +458,34 @@ export class DetailDrawer {
     if (activeTab === "cases") {
       this._renderCases(tabContent, curTest, baseTest, baseInfo);
     } else if (activeTab === "log") {
-      tabContent.innerHTML = curTest.log_txt
-        ? `<pre class="log-pre">${escHtml(curTest.log_txt)}</pre>`
-        : `<div style="color:var(--text-muted)">No raw .txt output stored for this report.</div>`;
+      if (curTest.log_txt) {
+        const pre = document.createElement("pre");
+        pre.className = "log-pre";
+        pre.textContent = curTest.log_txt;
+        tabContent.replaceChildren(pre);
+      } else {
+        tabContent.innerHTML = `<div style="color:var(--text-muted)">No raw .txt output stored for this report.</div>`;
+      }
     } else if (activeTab === "dmesg") {
       const txt = curTest.dmesg_txt || (curTest.kernel_warnings || []).join("\n");
-      tabContent.innerHTML = txt
-        ? `<pre class="log-pre">${escHtml(txt)}</pre>`
-        : `<div style="color:var(--text-muted)">No kernel warnings or dmesg output recorded.</div>`;
+      if (txt) {
+        const pre = document.createElement("pre");
+        pre.className = "log-pre";
+        pre.textContent = txt;
+        tabContent.replaceChildren(pre);
+      } else {
+        tabContent.innerHTML = `<div style="color:var(--text-muted)">No kernel warnings or dmesg output recorded.</div>`;
+      }
     } else if (activeTab === "left") {
       const txt = curTest.left_txt || (curTest.leftover_diff || []).join("\n");
-      tabContent.innerHTML = txt
-        ? `<pre class="log-pre">${escHtml(txt)}</pre>`
-        : `<div style="color:var(--text-muted)">No leftover state recorded.</div>`;
+      if (txt) {
+        const pre = document.createElement("pre");
+        pre.className = "log-pre";
+        pre.textContent = txt;
+        tabContent.replaceChildren(pre);
+      } else {
+        tabContent.innerHTML = `<div style="color:var(--text-muted)">No leftover state recorded.</div>`;
+      }
     }
   }
 
@@ -560,20 +576,22 @@ export class DetailDrawer {
         if (entry.is_main_only) {
           targetHtml =
             `<div class="commit-line">` +
-            `<a class="commit-sha" href="https://github.com/openwrt/openwrt/commit/${escHtml(mc.sha)}" target="_blank" rel="noopener">${escHtml(shortSha)}</a>` +
+            `<a class="commit-sha" href="https://github.com/openwrt/openwrt/commit/${escHtml(encodeURIComponent(mc.sha))}" target="_blank" rel="noopener">${escHtml(shortSha)}</a>` +
             `<span style="font-weight:500">${escHtml(mc.subject)}</span>` +
             `</div>` +
             `<div class="commit-submeta"><span>${escHtml((mc.committed_at || "").slice(0, 10))}</span></div>`;
         } else {
           const cpBadges = (entry.cherry_picks || [])
-            .map(
-              (cp) =>
+            .map((cp) => {
+              const prNum = Number.isInteger(Number(cp.pr_number)) && Number(cp.pr_number) > 0 ? Number(cp.pr_number) : null;
+              return (
                 `<div>` +
                 `<span style="color:var(--blue);font-weight:600">${escHtml(cp.subject)}</span> ` +
-                (cp.pr_number ? `<a class="badge badge-pr" href="https://github.com/openwrt/openwrt/pull/${cp.pr_number}" target="_blank" rel="noopener">#${cp.pr_number}</a> ` : "") +
+                (prNum ? `<a class="badge badge-pr" href="https://github.com/openwrt/openwrt/pull/${encodeURIComponent(String(prNum))}" target="_blank" rel="noopener">#${escHtml(prNum)}</a> ` : "") +
                 (cp.merged_in_sha ? `<span class="badge badge-merged">merged</span>` : "") +
                 `</div>`
-            )
+              );
+            })
             .join("");
           targetHtml =
             cpBadges +
@@ -598,13 +616,16 @@ export class DetailDrawer {
                     ? "dot-abort"
                     : "dot-skip";
             const btnDeltaCls = delta === "halo-pass" ? "hist-improved" : delta === "halo-fail" ? "hist-regressed" : "";
-            const total = (res.p || 0) + (res.f || 0);
-            const baseTitle = base ? `vs ${base.shortSha}: ${base.test.p}/${(base.test.p || 0) + (base.test.f || 0)} ${base.test.s}` : res.raw_result || res.s;
+            const pVal = Number(res.p) || 0;
+            const fVal = Number(res.f) || 0;
+            const kVal = Number(res.k) || 0;
+            const total = pVal + fVal;
+            const baseTitle = base ? `vs ${base.shortSha}: ${Number(base.test.p) || 0}/${(Number(base.test.p) || 0) + (Number(base.test.f) || 0)} ${base.test.s}` : res.raw_result || res.s;
             return (
               `<td class="${activeCls}">` +
               `<button type="button" class="hist-cell-btn ${btnDeltaCls}" data-ei="${idx}" data-dev="${escHtml(d.slug)}" title="${escHtml(baseTitle)}">` +
               `<i class="dot ${dotCls}"></i>` +
-              `<span>${res.p}/${total}${res.k ? `+${res.k}s` : ""}</span>` +
+              `<span>${pVal}/${total}${kVal ? `+${kVal}s` : ""}</span>` +
               `</button>` +
               `</td>`
             );
@@ -691,7 +712,7 @@ export class DetailDrawer {
       `<code style="font-weight:700">${escHtml(curTest.id)}</code>` +
       `<span class="badge" style="background:var(--surface-alt)">${escHtml(curTest.raw_result || curTest.status)}</span>` +
       (baseInfo
-        ? `<span style="font-size:11.5px;color:var(--text-muted)">Baseline: <code>${escHtml(baseInfo.baseShortSha)}</code> (${baseInfo.test.p}/${baseInfo.test.p + baseInfo.test.f} ${escHtml(baseInfo.test.s)})</span>`
+        ? `<span style="font-size:11.5px;color:var(--text-muted)">Baseline: <code>${escHtml(baseInfo.baseShortSha)}</code> (${Number(baseInfo.test.p) || 0}/${(Number(baseInfo.test.p) || 0) + (Number(baseInfo.test.f) || 0)} ${escHtml(baseInfo.test.s)})</span>`
         : `<span style="font-size:11.5px;color:var(--text-faint)">No earlier main baseline</span>`) +
       `</div>`;
 
@@ -699,7 +720,7 @@ export class DetailDrawer {
     if (!cases.length) {
       container.innerHTML =
         headerHtml +
-        `<div style="color:var(--text-muted);font-size:12px">Summary-only report (pass=${curTest.counts?.pass ?? 0}, fail=${curTest.counts?.fail ?? 0}, skip=${curTest.counts?.skip ?? 0}).</div>`;
+        `<div style="color:var(--text-muted);font-size:12px">Summary-only report (pass=${Number(curTest.counts?.pass) || 0}, fail=${Number(curTest.counts?.fail) || 0}, skip=${Number(curTest.counts?.skip) || 0}).</div>`;
       return;
     }
 
@@ -756,7 +777,7 @@ export class DetailDrawer {
       tr.innerHTML =
         `<td><code style="font-size:10.5px">${escHtml(r.id)}</code><div style="font-size:10.5px;color:var(--text-muted)">${escHtml((r.finished_at || r.submitted_at || "").slice(0, 19).replace("T", " "))}</div></td>` +
         `<td>@${escHtml(r.submitter_login)}</td>` +
-        `<td>${r.pass_tests}✓ ${r.fail_tests}✗ ${r.skip_tests}s${r.is_partial ? ' <span class="badge badge-partial">partial</span>' : ""}</td>` +
+        `<td>${Number(r.pass_tests) || 0}✓ ${Number(r.fail_tests) || 0}✗ ${Number(r.skip_tests) || 0}s${r.is_partial ? ' <span class="badge badge-partial">partial</span>' : ""}</td>` +
         `<td style="font-family:var(--mono);font-size:10.5px">${escHtml(r.kernel_version || "")} ${escHtml(r.openwrt_rev || "")}</td>` +
         `<td></td>`;
       if (canDelete) {

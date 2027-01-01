@@ -224,8 +224,13 @@ def upsert_github_user(
                 (f"renamed-{conflict['id']}-{conflict['github_login']}", conflict["id"]),
             )
 
+        # Prefer immutable numeric GitHub user IDs; when matching mutable login, refuse to
+        # auto-promote a brand-new account if another row already held/renamed that login.
+        id_is_admin = github_id in settings.admin_github_ids
+        login_is_admin = (login_lower in settings.admin_github_users) and (conflict is None)
+
         if existing:
-            is_admin = 1 if (existing["is_admin"] or login_lower in settings.admin_github_users) else 0
+            is_admin = 1 if (existing["is_admin"] or id_is_admin or login_is_admin) else 0
             is_approved = 1 if (existing["is_approved"] or is_admin or settings.allow_all_github_users) else 0
             conn.execute(
                 """
@@ -236,8 +241,8 @@ def upsert_github_user(
             )
             return int(existing["id"])
 
-        # Only grant admin automatically when explicitly listed in ADMIN_GITHUB_USERS
-        is_admin = 1 if (login_lower in settings.admin_github_users) else 0
+        # Only grant admin automatically when explicitly listed in ADMIN_GITHUB_IDS or (if unclaimed) ADMIN_GITHUB_USERS
+        is_admin = 1 if (id_is_admin or login_is_admin) else 0
         is_approved = 1 if (is_admin or settings.allow_all_github_users) else 0
         cur = conn.execute(
             """

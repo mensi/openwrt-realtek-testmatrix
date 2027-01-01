@@ -4,6 +4,7 @@ import logging
 import re
 import sqlite3
 import subprocess
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ from app.db import get_conn
 
 logger = logging.getLogger(__name__)
 HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}\Z")
+PATCH_ID_HEX_RE = re.compile(r"^[0-9a-f]{40}\Z")
 
 GIT_LOW_MEM_CONFIG = (
     ("pack.windowMemory", "32m"),
@@ -35,6 +37,8 @@ def compute_patch_id(diff_text: str) -> str:
     lines = proc.stdout.strip().splitlines()
     if not lines:
         return ""
+    if len(lines) != 1:
+        raise ValueError("Submitted patch must contain exactly one commit")
     return lines[0].split()[0]
 
 
@@ -45,6 +49,7 @@ class GitMirror:
         self._main_ref = "refs/heads/main"
         self._last_indexed_key: tuple[str, int] | None = None
         self._last_merge_scan_key: tuple[str, int, str | None, frozenset[str]] | None = None
+        self._merge_scan_lock = threading.Lock()
 
     def _run_git(self, args: list[str], *, check: bool = True, timeout: int = 120) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -303,10 +308,19 @@ class GitMirror:
     def detect_merged_cherry_picks(self, scan_depth: int = 400, pathspec: str | None = "target/linux/realtek") -> int:
         if not self.repo_dir.exists():
             return 0
+        if not self._merge_scan_lock.acquire(blocking=False):
+            return 0
+        try:
+            return self._detect_merged_cherry_picks_locked(scan_depth=scan_depth, pathspec=pathspec)
+        finally:
+            self._merge_scan_lock.release()
+
+    def _detect_merged_cherry_picks_locked(self, scan_depth: int = 400, pathspec: str | None = "target/linux/realtek") -> int:
         with get_conn(self.settings.db_path) as conn:
             pending = frozenset(
                 row["patch_id"]
                 for row in conn.execute("SELECT patch_id FROM cherry_picks WHERE merged_in_sha IS NULL")
+                if PATCH_ID_HEX_RE.match(row["patch_id"])
             )
         if not pending:
             return 0

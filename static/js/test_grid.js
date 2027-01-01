@@ -56,7 +56,7 @@ function formatCounts(summary) {
 
 function formatPrLabel(cpIds, cherryPicks) {
   if (!cpIds || !cpIds.length) return "PR";
-  const first = cherryPicks[cpIds[0]];
+  const first = Object.hasOwn(cherryPicks, cpIds[0]) ? cherryPicks[cpIds[0]] : null;
   if (!first) return "PR";
   const base = first.pr_number ? `PR #${first.pr_number}` : `CP ${first.orig_sha?.slice(0, 8) || cpIds[0].slice(0, 8)}`;
   return cpIds.length > 1 ? `${base} +${cpIds.length - 1}` : base;
@@ -82,7 +82,7 @@ function cellMatchesQuery(q, dev, mainRes, inflightRes, commits, cherryPicks) {
       return true;
     }
     for (const cpId of inflightRes.cherry_pick_ids || []) {
-      const cp = cherryPicks[cpId];
+      const cp = Object.hasOwn(cherryPicks, cpId) ? cherryPicks[cpId] : null;
       if (!cp) continue;
       if (
         (cp.subject || "").toLowerCase().includes(q) ||
@@ -204,8 +204,9 @@ export function renderTestOverviewTable(container, overviewData, filters, callba
 
   for (const grp of familyGroups) {
     const th = document.createElement("th");
+    const famCls = /^RTL[0-9A-Za-z]+$/.test(grp.family) ? grp.family : "unknown";
     th.colSpan = grp.devices.length;
-    th.className = `family-hdr-${grp.family}`;
+    th.className = `family-hdr-${famCls}`;
     th.textContent = grp.family;
     famRow.appendChild(th);
   }
@@ -233,7 +234,8 @@ export function renderTestOverviewTable(container, overviewData, filters, callba
 
     const grpRow = document.createElement("tr");
     grpRow.className = "cat-group-row";
-    grpRow.innerHTML = `<th colspan="${totalCols}" scope="colgroup"><span class="cat-group-sticky"><span class="cat-group-label">${escHtml(group.meta.label || catId)}</span><span class="cat-group-count">${group.tests.length} test${group.tests.length === 1 ? "" : "s"}</span></span></th>`;
+    const groupCount = Number(group.tests.length) || 0;
+    grpRow.innerHTML = `<th colspan="${totalCols}" scope="colgroup"><span class="cat-group-sticky"><span class="cat-group-label">${escHtml(group.meta.label || catId)}</span><span class="cat-group-count">${groupCount} test${groupCount === 1 ? "" : "s"}</span></span></th>`;
     tbody.appendChild(grpRow);
 
     for (const test of group.tests) {
@@ -268,7 +270,8 @@ export function renderTestOverviewTable(container, overviewData, filters, callba
 
       tr.className = "test-row";
 
-      const loopBadge = test.loops && test.loops > 1 ? `<span class="test-loop-badge">×${test.loops}</span>` : "";
+      const loopNum = Number(test.loops) || 0;
+      const loopBadge = loopNum > 1 ? `<span class="test-loop-badge">×${loopNum}</span>` : "";
       let rowHtml = `<td class="test-name-cell"><button type="button" class="test-name-btn" data-tid="${escHtml(test.id)}" title="Inspect progression of ${escHtml(test.id)} over time"><span class="test-name-id">${escHtml(test.id)}</span>${loopBadge}</button>${test.summary ? `<div class="test-summary-sub" title="${escHtml(test.summary)}">${escHtml(test.summary)}</div>` : ""}</td>`;
 
       for (const dev of devices) {
@@ -304,7 +307,7 @@ export function renderTestOverviewTable(container, overviewData, filters, callba
           const cpDeltaCls = cpDelta === "none" ? "" : ` ${cpDelta}`;
           const cpTitleParts = [`In-flight ${prLabel} on ${dev.display_name}: ${inflightRes.s.toUpperCase()} (${inflightRes.p} pass, ${inflightRes.f} fail)`];
           for (const cpId of inflightRes.cherry_pick_ids || []) {
-            const cp = cherryPicks[cpId];
+            const cp = Object.hasOwn(cherryPicks, cpId) ? cherryPicks[cpId] : null;
             if (cp?.subject) cpTitleParts.push(cp.subject);
           }
           if (cpDelta === "halo-pass") cpTitleParts.push("Fixes latest main result!");

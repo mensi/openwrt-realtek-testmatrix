@@ -76,6 +76,13 @@ class Settings:
             if u.strip()
         }
     )
+    admin_github_ids: set[int] = field(
+        default_factory=lambda: {
+            int(u.strip())
+            for u in os.environ.get("ADMIN_GITHUB_IDS", "").split(",")
+            if u.strip().isdigit()
+        }
+    )
     allow_all_github_users: bool = field(default_factory=lambda: _env_bool("ALLOW_ALL_GITHUB_USERS", False))
     disable_bootstrap_auth: bool = field(default_factory=lambda: _env_bool("DISABLE_BOOTSTRAP_AUTH", False))
     bootstrap_admin_token: str = field(default_factory=lambda: os.environ.get("BOOTSTRAP_ADMIN_TOKEN", "").strip())

@@ -86,13 +86,16 @@ export function renderGitCell(row, { canEdit, onEditCherryPick }) {
       line.appendChild(subj);
 
       if (cp.pr_number) {
-        const pr = document.createElement("a");
-        pr.className = "badge badge-pr";
-        pr.href = `https://github.com/openwrt/openwrt/pull/${cp.pr_number}`;
-        pr.target = "_blank";
-        pr.rel = "noopener";
-        pr.textContent = `#${cp.pr_number}`;
-        line.appendChild(pr);
+        const prNum = Number.isInteger(Number(cp.pr_number)) && Number(cp.pr_number) > 0 ? Number(cp.pr_number) : null;
+        if (prNum) {
+          const pr = document.createElement("a");
+          pr.className = "badge badge-pr";
+          pr.href = `https://github.com/openwrt/openwrt/pull/${encodeURIComponent(String(prNum))}`;
+          pr.target = "_blank";
+          pr.rel = "noopener";
+          pr.textContent = `#${prNum}`;
+          line.appendChild(pr);
+        }
       }
       if (cp.merged_in_sha) {
         const merged = document.createElement("span");
@@ -129,7 +132,7 @@ export function renderGitCell(row, { canEdit, onEditCherryPick }) {
     const mc = row.baseCommit;
     const line = document.createElement("div");
     line.className = "commit-line";
-    line.innerHTML = `<a class="commit-sha" href="https://github.com/openwrt/openwrt/commit/${escHtml(mc.sha)}" target="_blank" rel="noopener" style="text-decoration:none">${escHtml(mc.short_sha || mc.sha.slice(0, 10))}</a>` +
+    line.innerHTML = `<a class="commit-sha" href="https://github.com/openwrt/openwrt/commit/${escHtml(encodeURIComponent(mc.sha))}" target="_blank" rel="noopener" style="text-decoration:none">${escHtml(mc.short_sha || mc.sha.slice(0, 10))}</a>` +
       `<span class="commit-subject" title="${escHtml(mc.subject)}">${escHtml(mc.subject)}</span>`;
     meta.appendChild(line);
 
@@ -138,8 +141,9 @@ export function renderGitCell(row, { canEdit, onEditCherryPick }) {
     const bits = [];
     if (mc.committed_at) bits.push(`<span>${escHtml(shortDate(mc.committed_at))}</span>`);
     if (mc.author_name) bits.push(`<span>${escHtml(mc.author_name)}</span>`);
-    if (mc.commits_since_older && mc.commits_since_older > 1) {
-      bits.push(`<span class="badge badge-dist" title="${mc.commits_since_older} commits ahead of next tested main commit">⋮ +${mc.commits_since_older} commits</span>`);
+    const aheadCount = Number(mc.commits_since_older) || 0;
+    if (aheadCount > 1) {
+      bits.push(`<span class="badge badge-dist" title="${aheadCount} commits ahead of next tested main commit">⋮ +${aheadCount} commits</span>`);
     }
     if (row.kind === "anchor") {
       bits.push(`<span>base only</span>`);
