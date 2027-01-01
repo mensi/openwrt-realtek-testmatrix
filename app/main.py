@@ -101,7 +101,7 @@ class SecurityAndLimitMiddleware:
         # 2. Streaming request body limit
         max_bytes = (
             self.settings.max_report_bytes
-            if path == "/api/reports" and method == "POST"
+            if path in ("/api/reports", "/api/reports/upload") and method == "POST"
             else self.settings.max_default_body_bytes
         )
         cl_hdr = raw_headers.get(b"content-length", "").strip()

@@ -7,9 +7,7 @@ without creating duplicates.
 
 from __future__ import annotations
 
-import importlib.util
 import sys
-from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
@@ -17,23 +15,15 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from app.archive_parser import parse_log_archive
+from app.catalog import load_catalog
 from app.config import Settings
 from app.db import init_db
 from app.git_sync import GitMirror
 from app.models import ReportSubmission
 from app.storage import ingest_report
 
-AGENT_DIR = Path("/workspace/openwrt-realtek-agent")
 BASELINE_TAR = Path("/workspace/baseline-rtl9302-logs.tar.gz")
-
-
-def _load_collector_module():
-    path = AGENT_DIR / "scripts" / "collect-report.py"
-    spec = importlib.util.spec_from_file_location("collect_report", path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def _mk_test(tid: str, status: str, p: int, f: int = 0, s: int = 0, raw: str = "") -> dict[str, Any]:
@@ -110,34 +100,24 @@ def main() -> int:
         print(f"Indexed {n} OpenWrt main commits in {settings.openwrt_mirror_dir}")
 
     # 1. Full raw log baseline for Horaco ZX-SW82TS-L2P (RTL9302D) from baseline-rtl9302-logs.tar.gz
-    if BASELINE_TAR.is_file() and (AGENT_DIR / "scripts" / "collect-report.py").is_file():
-        collector = _load_collector_module()
-        ns = Namespace(
-            ssh=None,
-            from_dir=None,
-            from_tar=str(BASELINE_TAR),
-            remote_dir="/tmp/realtek-tests",
-            openwrt_dir=None,
-            upstream_ref=None,
+    if BASELINE_TAR.is_file():
+        catalog = load_catalog(settings)
+        known_order = [t["id"] for t in catalog.get("tests", []) if isinstance(t, dict) and t.get("id")]
+        sub, _warnings = parse_log_archive(
+            BASELINE_TAR.read_bytes(),
+            known_order=known_order,
             base_commit="dad8b7a101",
-            pr=[],
-            no_patches=True,
             device_slug="horaco-zx-sw82ts-l2p",
             device_name="Horaco ZX-SW82TS-L2P",
             board_name="horaco,zx-sw82ts-l2p",
             soc_family="RTL930x",
             soc_model="RTL9302D",
-            kernel="6.18.68",
-            loops=3,
-            output=None,
-            submit="",
-            token="",
         )
-        rep_dict = collector.build_report(ns)
-        rep_dict["run"]["suite_version"] = "821b63b"
-        rep_dict["run"]["openwrt_revision"] = "r39687-dad8b7a101"
-        rep_dict["run"]["finished_at"] = "2026-12-22T22:44:00Z"
-        sub = ReportSubmission.model_validate(rep_dict)
+        sub.run.suite_version = "821b63b"
+        sub.run.openwrt_revision = "r39687-dad8b7a101"
+        sub.run.kernel = "6.18.68"
+        sub.run.loops = 3
+        sub.run.finished_at = "2026-12-22T22:44:00Z"
         res = ingest_report(
             settings,
             git_mirror,

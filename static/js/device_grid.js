@@ -60,7 +60,7 @@ export function renderMatrixTable(container, model, filters, callbacks) {
     empty.className = "empty-state";
     empty.innerHTML = callbacks.serverQuery || !callbacks.includeMerged
       ? `No matching test targets in this view.`
-      : `No test reports yet. Sign in to generate an agent token and submit results via <code>scripts/collect-report.py</code>.`;
+      : `No test reports yet. Click <strong>Upload Results</strong> to sign in, generate an API token, and upload logs with <code>curl</code>.`;
     wrapper.appendChild(empty);
     container.innerHTML = "";
     container.appendChild(wrapper);
@@ -88,8 +88,9 @@ export function renderMatrixTable(container, model, filters, callbacks) {
 
   for (const grp of familyGroups) {
     const th = document.createElement("th");
+    const famCls = /^RTL[0-9A-Za-z]+$/.test(grp.family) ? grp.family : "unknown";
     th.colSpan = grp.devices.length;
-    th.className = `family-hdr-${grp.family}`;
+    th.className = `family-hdr-${famCls}`;
     th.textContent = grp.family;
     trFam.appendChild(th);
   }

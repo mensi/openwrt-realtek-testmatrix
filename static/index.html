@@ -24,6 +24,7 @@
     </div>
     <div class="topbar-right">
       <a class="btn btn-ghost" href="/api/targets/latest" target="_blank" rel="noopener" title="JSON endpoint for automated test runners">Latest Target API</a>
+      <button id="uploadBtn" class="btn btn-upload" type="button" title="Upload test results via curl">Upload Results</button>
       <button id="authBtn" class="btn btn-primary" type="button">Sign in</button>
     </div>
   </header>
@@ -75,6 +76,17 @@
       <div class="drawer-body" id="drawerBody"></div>
     </div>
   </aside>
+
+  <div id="uploadModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Upload test results">
+    <div class="modal-backdrop" id="uploadModalBackdrop"></div>
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h2>Upload Test Results</h2>
+        <button id="uploadModalClose" class="btn btn-ghost" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="uploadModalBody"></div>
+    </div>
+  </div>
 
   <div id="authModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Account and API tokens">
     <div class="modal-backdrop" id="authModalBackdrop"></div>

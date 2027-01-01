@@ -4,6 +4,7 @@ import { DetailDrawer } from "./detail_drawer.js";
 import { renderMatrixTable } from "./device_grid.js";
 import { buildMatrixModel, buildOrderedTests, computeDelta, mergeMatrixPage } from "./matrix_engine.js";
 import { renderTestOverviewTable } from "./test_grid.js";
+import { UploadModal } from "./upload_modal.js";
 import { escHtml } from "./utils.js";
 
 const DEFAULT_PAGE_LIMIT = 20;
@@ -35,6 +36,7 @@ const hideMergedToggle = document.getElementById("hideMergedToggle");
 const changesOnlyToggle = document.getElementById("changesOnlyToggle");
 const searchInput = document.getElementById("searchInput");
 const refreshBtn = document.getElementById("refreshBtn");
+const uploadBtn = document.getElementById("uploadBtn");
 const authBtn = document.getElementById("authBtn");
 const tooltipEl = document.getElementById("tooltip");
 
@@ -63,6 +65,18 @@ const authModal = new AuthModal({
   },
 });
 
+const uploadModal = new UploadModal({
+  modalEl: document.getElementById("uploadModal"),
+  bodyEl: document.getElementById("uploadModalBody"),
+  closeBtn: document.getElementById("uploadModalClose"),
+  backdropEl: document.getElementById("uploadModalBackdrop"),
+  onOpenAuth: () => authModal.open(),
+  onAuthChanged: async () => {
+    await refreshAuth();
+    renderMatrix();
+  },
+});
+
 function positionTooltip(ev) {
   const pad = 12;
   const rect = tooltipEl.getBoundingClientRect();
@@ -80,21 +94,30 @@ function showDotTooltip(ev, { dev, testMeta, result, delta, baseline }) {
   if (!result) {
     html += `<div class="tt-sub">Not executed in this run</div>`;
   } else {
-    const total = (result.p || 0) + (result.f || 0);
-    html += `<div style="margin-top:3px"><strong>${escHtml(result.s.toUpperCase())}</strong> (${result.p}/${total} pass${result.k ? `, ${result.k} skip` : ""}${result.kw ? `, ${result.kw} kernel warn` : ""})</div>`;
+    const rp = Number(result.p) || 0;
+    const rf = Number(result.f) || 0;
+    const rk = Number(result.k) || 0;
+    const rkw = Number(result.kw) || 0;
+    const total = rp + rf;
+    html += `<div style="margin-top:3px"><strong>${escHtml(String(result.s || "").toUpperCase())}</strong> (${rp}/${total} pass${rk ? `, ${rk} skip` : ""}${rkw ? `, ${rkw} kernel warn` : ""})</div>`;
     if (baseline) {
       const bt = baseline.test;
-      const bTotal = (bt.p || 0) + (bt.f || 0);
+      const bp = Number(bt.p) || 0;
+      const bf = Number(bt.f) || 0;
+      const bTotal = bp + bf;
       const cls = delta === "halo-pass" ? "tt-delta-pos" : delta === "halo-fail" ? "tt-delta-neg" : "tt-sub";
       const label = delta === "halo-pass" ? "▲ Improved vs " : delta === "halo-fail" ? "▼ Regressed vs " : "Baseline ";
       const cd = result.cd && (!result.cd.b || !baseline.reportId || result.cd.b === baseline.reportId) ? result.cd : null;
       let extra = "";
       if (cd) {
-        if (delta === "halo-fail" && cd.r > 0) extra = ` (${cd.r} regressed)`;
-        else if (delta === "halo-pass" && cd.i > 0) extra = ` (${cd.i} fixed)`;
-        else if (delta === "none" && cd.nf > 0) extra = ` (+${cd.nf} new failing case${cd.nf === 1 ? "" : "s"})`;
+        const cdr = Number(cd.r) || 0;
+        const cdi = Number(cd.i) || 0;
+        const cdnf = Number(cd.nf) || 0;
+        if (delta === "halo-fail" && cdr > 0) extra = ` (${cdr} regressed)`;
+        else if (delta === "halo-pass" && cdi > 0) extra = ` (${cdi} fixed)`;
+        else if (delta === "none" && cdnf > 0) extra = ` (+${cdnf} new failing case${cdnf === 1 ? "" : "s"})`;
       }
-      html += `<div class="${cls}">${label}${escHtml(baseline.baseShortSha)}: ${bt.p}/${bTotal} ${escHtml(bt.s)}${escHtml(extra)}</div>`;
+      html += `<div class="${cls}">${label}${escHtml(baseline.baseShortSha)}: ${bp}/${bTotal} ${escHtml(bt.s)}${escHtml(extra)}</div>`;
     }
   }
   tooltipEl.innerHTML = html;
@@ -571,6 +594,7 @@ refreshBtn.addEventListener("click", () => {
   state.model = null;
   loadAll();
 });
+uploadBtn?.addEventListener("click", () => uploadModal.open());
 authBtn.addEventListener("click", () => authModal.open());
 
 loadAll();

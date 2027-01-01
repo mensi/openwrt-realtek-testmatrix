@@ -135,8 +135,8 @@ export class AuthModal {
       box.innerHTML =
         `<div style="font-weight:600;color:#15803d">Token created (copy now — shown once):</div>` +
         `<div class="code-snippet">${escHtml(this.lastCreatedToken.token)}</div>` +
-        `<div style="font-size:11.5px;color:var(--text-muted)">Example agent submission command:</div>` +
-        `<div class="code-snippet">export TESTMATRIX_TOKEN="${escHtml(this.lastCreatedToken.token)}"\npython3 openwrt-realtek-agent/scripts/collect-report.py \\\n  --ssh root@&lt;switch&gt; --openwrt-dir /path/to/openwrt \\\n  --submit ${escHtml(origin)}</div>`;
+        `<div style="font-size:11.5px;color:var(--text-muted)">Example curl upload command (see <strong>Upload Results</strong> for options):</div>` +
+        `<div class="code-snippet">ssh root@&lt;switch&gt; 'tar czf - -C /tmp/realtek-tests .' | \\\n  curl -fsS -X POST ${escHtml(origin)}/api/reports/upload \\\n    -H "Authorization: Bearer ${escHtml(this.lastCreatedToken.token)}" \\\n    -H "Content-Type: application/gzip" \\\n    --data-binary @-</div>`;
       body.appendChild(box);
     }
 

@@ -37,16 +37,18 @@ uv run uvicorn app.main:app --host 0.0.0.0 --port 8080
 
 ## Submitting Test Reports
 
-Using `openwrt-realtek-agent/scripts/collect-report.py` (pass token via `TESTMATRIX_TOKEN` env var or `--token-file`):
+Stream a `run-all.sh` log directory directly from the switch (or upload a `.tar.gz` archive) with `curl` and your Bearer API token — click **Upload Results** in the top bar for a guided form that fills in the command for you:
 
 ```bash
 export TESTMATRIX_TOKEN="rtm_..."
-python3 /workspace/openwrt-realtek-agent/scripts/collect-report.py \
-  --ssh root@<switch> \
-  --openwrt-dir /workspace/openwrt \
-  --pr 27968 \
-  --submit https://matrix.example
+ssh -- root@<switch> 'tar czf - -C /tmp/realtek-tests .' | \
+  curl -fsS -X POST "https://matrix.example/api/reports/upload?pr=27968" \
+    -H "Authorization: Bearer $TESTMATRIX_TOKEN" \
+    -H "Content-Type: application/gzip" \
+    --data-binary @-
 ```
+
+Optional query parameters on `POST /api/reports/upload`: `pr=<num>` (repeatable), `note=<text>`, `base_commit=<sha>`, `device_slug`, `device_name`, `board_name`, `soc_family`, `soc_model`, `dirty=true`.
 
 ## Automated Cross-Device Testing Endpoint
 
