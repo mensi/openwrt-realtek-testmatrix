@@ -21,24 +21,28 @@ def _make_git_repo(path: Path) -> tuple[str, str]:
         "GIT_COMMITTER_EMAIL": "dev@example.com",
     }
 
-    def git(args: list[str]) -> str:
+    def git(args: list[str], date: str | None = None) -> str:
+        run_env = dict(env)
+        if date:
+            run_env["GIT_AUTHOR_DATE"] = date
+            run_env["GIT_COMMITTER_DATE"] = date
         return subprocess.run(
             ["git", "-C", str(path), *args],
             capture_output=True,
             text=True,
             check=True,
-            env=env,
+            env=run_env,
         ).stdout.strip()
 
     path.mkdir()
     git(["init", "-b", "main"])
     (path / "file.txt").write_text("base\n", encoding="utf-8")
     git(["add", "."])
-    git(["commit", "-m", "realtek: base commit"])
+    git(["commit", "-m", "realtek: base commit"], date="2026-12-27T09:00:00Z")
     sha1 = git(["rev-parse", "HEAD"])
 
     (path / "file.txt").write_text("next\n", encoding="utf-8")
-    git(["commit", "-am", "realtek: second commit"])
+    git(["commit", "-am", "realtek: second commit"], date="2026-12-28T09:00:00Z")
     sha2 = git(["rev-parse", "HEAD"])
     return sha1, sha2
 
@@ -120,6 +124,7 @@ def test_case_diff_endpoints_and_startup_backfill(tmp_path: Path):
         bootstrap_admin_token="test-bootstrap-token-1234",
     )
     app = create_app(settings)
+    app.state.git_mirror.sync_all()
     with TestClient(app) as client:
         assert client.post(
             "/api/auth/bootstrap",
